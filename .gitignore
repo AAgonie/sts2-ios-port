@@ -1,0 +1,72 @@
+# ==============================================================================
+# Strict Port-Layer Allowlist .gitignore
+# Commercial game assets, audio banks, frameworks, and decompiled vanilla/mod
+# sources stay strictly local on Windows/Mac and are NEVER pushed to GitHub.
+# ==============================================================================
+
+# OS / IDE noise
+.DS_Store
+Thumbs.db
+*.user
+*.suo
+.vscode/
+.idea/
+
+# Local build outputs, backups, decomp dumps, and runtime logs
+macos_build/build/
+backup/
+decomp/
+docs/*.log
+docs/resolved_patches.json
+
+# Tools: track only StaticPatcher source
+tools/*
+!tools/StaticPatcher/
+tools/StaticPatcher/bin/
+tools/StaticPatcher/obj/
+
+# recovered/: ignore everything except project configs and our authored port-layer C# files
+recovered/*
+!recovered/project.godot
+!recovered/sts2.csproj
+!recovered/sts2.sln
+!recovered/export_presets.cfg
+!recovered/src/
+
+recovered/src/*
+!recovered/src/Core/
+!recovered/src/Mods/
+
+recovered/src/Core/*
+!recovered/src/Core/Platform/
+!recovered/src/Core/Modding/
+!recovered/src/Core/Debug/
+!recovered/src/Core/Assets/
+
+recovered/src/Core/Platform/*
+!recovered/src/Core/Platform/Ios/
+recovered/src/Core/Platform/Ios/*
+!recovered/src/Core/Platform/Ios/*.cs
+
+recovered/src/Core/Modding/*
+!recovered/src/Core/Modding/HarmonyCompat.cs
+
+recovered/src/Core/Debug/*
+!recovered/src/Core/Debug/SentryStubs.cs
+
+recovered/src/Core/Assets/*
+!recovered/src/Core/Assets/TpSheetJsonContext.cs
+
+recovered/src/Mods/*
+!recovered/src/Mods/P3Makoto/
+!recovered/src/Mods/P5Joker/
+
+recovered/src/Mods/P3Makoto/*
+!recovered/src/Mods/P3Makoto/P3Makoto.Core/
+recovered/src/Mods/P3Makoto/P3Makoto.Core/*
+!recovered/src/Mods/P3Makoto/P3Makoto.Core/P3SettingsJsonContext.cs
+
+recovered/src/Mods/P5Joker/*
+!recovered/src/Mods/P5Joker/P5Joker/
+recovered/src/Mods/P5Joker/P5Joker/*
+!recovered/src/Mods/P5Joker/P5Joker/P5JsonContext.cs
