@@ -1,0 +1,32 @@
+<Project Sdk="Godot.NET.Sdk/4.5.1">
+  <PropertyGroup>
+    <AssemblyName>sts2</AssemblyName>
+    <EnableDynamicLoading>True</EnableDynamicLoading>
+    <Nullable>enable</Nullable>
+    <TargetFramework>net9.0</TargetFramework>
+    <TargetFramework Condition=" '$(GodotTargetPlatform)' == 'ios' ">net9.0-ios</TargetFramework>
+    <TargetFramework Condition=" '$(GodotTargetPlatform)' == 'android' ">net9.0-android</TargetFramework>
+    <SupportedOSPlatformVersion Condition=" '$(GodotTargetPlatform)' == 'ios' ">16.0</SupportedOSPlatformVersion>
+  </PropertyGroup>
+  <PropertyGroup>
+    <LangVersion>13.0</LangVersion>
+    <AllowUnsafeBlocks>True</AllowUnsafeBlocks>
+    <CheckForOverflowUnderflow>False</CheckForOverflowUnderflow>
+    <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
+  </PropertyGroup>
+  <ItemGroup Condition=" '$(GodotTargetPlatform)' == 'ios' Or '$(PublishAot)' == 'true' ">
+    <TrimmerRootAssembly Include="sts2" />
+    <TrimmerRootAssembly Include="SmartFormat" />
+  </ItemGroup>
+  <PropertyGroup />
+  <ItemGroup />
+  <ItemGroup />
+  <ItemGroup>
+    <PackageReference Include="JetBrains.Annotations" Version="2023.3.0" />
+    <PackageReference Include="SmartFormat" Version="3.3.0" />
+    <PackageReference Include="System.IO.Hashing" Version="9.0.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="src/Mods/P5Joker/P5Joker.EyeCutIn.json" LogicalName="P5Joker.EyeCutIn.json" />
+  </ItemGroup>
+</Project>
