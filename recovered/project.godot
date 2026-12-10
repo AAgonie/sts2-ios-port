@@ -620,6 +620,7 @@ renderer/rendering_method.mobile="mobile"
 rendering_device/driver.windows="d3d12"
 rendering_device/driver.ios="metal"
 textures/vram_compression/import_etc2_astc=true
+textures/vram_compression/import_s3tc_bptc=false
 anti_aliasing/screen_space_roughness_limiter/enabled=false
 environment/defaults/default_clear_color=Color(0.0923724, 0.122398, 0.116929, 1)
 

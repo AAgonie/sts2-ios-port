@@ -4,9 +4,7 @@
     <EnableDynamicLoading>True</EnableDynamicLoading>
     <Nullable>enable</Nullable>
     <TargetFramework>net9.0</TargetFramework>
-    <TargetFramework Condition=" '$(GodotTargetPlatform)' == 'ios' ">net9.0-ios</TargetFramework>
     <TargetFramework Condition=" '$(GodotTargetPlatform)' == 'android' ">net9.0-android</TargetFramework>
-    <SupportedOSPlatformVersion Condition=" '$(GodotTargetPlatform)' == 'ios' ">16.0</SupportedOSPlatformVersion>
   </PropertyGroup>
   <PropertyGroup>
     <LangVersion>13.0</LangVersion>

@@ -161,6 +161,15 @@ txt = p.read_text(encoding='utf-8')
 txt = re.sub(r'application/app_store_team_id=\"[^\"]*\"', f'application/app_store_team_id=\"{sys.argv[2]}\"', txt)
 p.write_text(txt, encoding='utf-8')
 " "$PRESETS" "$TEAM_ID"
+elif [[ "$BUILD_IPA" -eq 1 ]]; then
+    echo "[INFO] Ensuring placeholder Team ID for Godot iOS export (unsigned SideStore IPA build)..."
+    python3 -c "
+import pathlib, re, sys
+p = pathlib.Path(sys.argv[1])
+txt = p.read_text(encoding='utf-8')
+txt = re.sub(r'application/app_store_team_id=\"\"', 'application/app_store_team_id=\"0000000000\"', txt)
+p.write_text(txt, encoding='utf-8')
+" "$PRESETS"
 fi
 
 if [[ -n "$BUNDLE_ID" ]]; then
@@ -190,6 +199,142 @@ if [[ ! -d "$XCODEPROJ" ]]; then
     exit 1
 fi
 echo "[OK] Xcode project exported to: $XCODEPROJ"
+
+# 7b. Inject iOS 27+ UIScene lifecycle bridge (required when linking against Xcode 27 / iOS 27 SDK)
+echo "[INFO] Patching Xcode project for iOS 27 UIScene lifecycle compatibility..."
+if ! grep -q "GodotSceneDelegate" "$BUILD_DIR/SlayTheSpire2/dummy.cpp"; then
+cat >> "$BUILD_DIR/SlayTheSpire2/dummy.cpp" <<'EOF'
+
+#import <UIKit/UIKit.h>
+#import <objc/runtime.h>
+#import <objc/message.h>
+#include <stdint.h>
+
+extern "C" __attribute__((visibility("default"), used))
+uint32_t *load_all_fmod_plugins(void *callbacks, uint32_t *out_count) {
+    (void)callbacks;
+    if (out_count) {
+        *out_count = 0;
+    }
+    return nullptr;
+}
+
+static void *volatile _sts2_keep_fmod_plugins_sym __attribute__((used)) = (void *)&load_all_fmod_plugins;
+
+@interface GodotSceneDelegate : UIResponder <UIWindowSceneDelegate>
+@property (strong, nonatomic) UIWindow *window;
+@end
+
+@implementation GodotSceneDelegate
+
+- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)connectionOptions {
+    if (![scene isKindOfClass:[UIWindowScene class]]) {
+        return;
+    }
+    UIWindowScene *windowScene = (UIWindowScene *)scene;
+    UIApplication *app = [UIApplication sharedApplication];
+    id<UIApplicationDelegate> appDelegate = app.delegate;
+
+    UIWindow *existingWindow = nil;
+    if (appDelegate && [appDelegate respondsToSelector:@selector(window)]) {
+        existingWindow = appDelegate.window;
+    }
+
+    if (!existingWindow) {
+        Class serviceCls = NSClassFromString(@"GDTAppDelegateService");
+        SEL vcSel = NSSelectorFromString(@"viewController");
+        if (serviceCls && [serviceCls respondsToSelector:vcSel]) {
+            UIViewController *vc = ((UIViewController *(*)(id, SEL))objc_msgSend)(serviceCls, vcSel);
+            if (vc) {
+                if (vc.view.window) {
+                    existingWindow = vc.view.window;
+                } else {
+                    existingWindow = [[UIWindow alloc] initWithWindowScene:windowScene];
+                    existingWindow.rootViewController = vc;
+                }
+            }
+        }
+    }
+
+    if (!existingWindow) {
+        existingWindow = [[UIWindow alloc] initWithWindowScene:windowScene];
+    }
+
+    existingWindow.windowScene = windowScene;
+    existingWindow.frame = windowScene.coordinateSpace.bounds;
+    self.window = existingWindow;
+    [existingWindow makeKeyAndVisible];
+}
+
+- (void)sceneDidBecomeActive:(UIScene *)scene {
+    id<UIApplicationDelegate> appDelegate = [UIApplication sharedApplication].delegate;
+    if (appDelegate && [appDelegate respondsToSelector:@selector(applicationDidBecomeActive:)]) {
+        [appDelegate applicationDidBecomeActive:[UIApplication sharedApplication]];
+    }
+}
+
+- (void)sceneWillResignActive:(UIScene *)scene {
+    id<UIApplicationDelegate> appDelegate = [UIApplication sharedApplication].delegate;
+    if (appDelegate && [appDelegate respondsToSelector:@selector(applicationWillResignActive:)]) {
+        [appDelegate applicationWillResignActive:[UIApplication sharedApplication]];
+    }
+}
+
+- (void)sceneDidEnterBackground:(UIScene *)scene {
+    id<UIApplicationDelegate> appDelegate = [UIApplication sharedApplication].delegate;
+    if (appDelegate && [appDelegate respondsToSelector:@selector(applicationDidEnterBackground:)]) {
+        [appDelegate applicationDidEnterBackground:[UIApplication sharedApplication]];
+    }
+}
+
+- (void)sceneWillEnterForeground:(UIScene *)scene {
+    id<UIApplicationDelegate> appDelegate = [UIApplication sharedApplication].delegate;
+    if (appDelegate && [appDelegate respondsToSelector:@selector(applicationWillEnterForeground:)]) {
+        [appDelegate applicationWillEnterForeground:[UIApplication sharedApplication]];
+    }
+}
+
+@end
+EOF
+fi
+
+python3 -c '
+import pathlib, sys
+pbx = pathlib.Path(sys.argv[1])
+txt = pbx.read_text(encoding="utf-8")
+txt = txt.replace(
+    "lastKnownFileType = sourcecode.cpp.cpp; path = dummy.cpp;",
+    "explicitFileType = sourcecode.cpp.objcpp; path = dummy.cpp;",
+)
+pbx.write_text(txt, encoding="utf-8")
+' "$XCODEPROJ/project.pbxproj"
+
+python3 -c '
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+txt = p.read_text(encoding="utf-8")
+if "UIApplicationSceneManifest" not in txt:
+    manifest = """\t<key>UIApplicationSceneManifest</key>
+\t<dict>
+\t\t<key>UIApplicationSupportsMultipleScenes</key>
+\t\t<false/>
+\t\t<key>UISceneConfigurations</key>
+\t\t<dict>
+\t\t\t<key>UIWindowSceneSessionRoleApplication</key>
+\t\t\t<array>
+\t\t\t\t<dict>
+\t\t\t\t\t<key>UISceneConfigurationName</key>
+\t\t\t\t\t<string>Default Configuration</string>
+\t\t\t\t\t<key>UISceneDelegateClassName</key>
+\t\t\t\t\t<string>GodotSceneDelegate</string>
+\t\t\t\t</dict>
+\t\t\t</array>
+\t\t</dict>
+\t</dict>
+</dict>"""
+    txt = txt.replace("</dict>\n</plist>", manifest + "\n</plist>", 1)
+    p.write_text(txt, encoding="utf-8")
+' "$BUILD_DIR/SlayTheSpire2/SlayTheSpire2-Info.plist"
 
 # 8. Optional SideStore / unsigned-or-signed IPA packaging
 if [[ "$BUILD_IPA" -eq 1 ]]; then

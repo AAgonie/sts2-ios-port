@@ -109,3 +109,16 @@ dotnet build ../recovered/sts2.csproj -p:EnableAotAnalyzer=true
 > **安全铁律**：
 > - 本仓库为私有仓，**绝对不要**把 `recovered/` 中的原版商业素材、`.bank`、`.pck`、`.ipa` 或反编译游戏/Mod 源码强行 `git add -f` 上传到 GitHub。
 > - 如果修改了 `recovered/src/Core/` 中某个未在 `.gitignore` 白名单里的原版核心文件，建议在 `docs/MODIFIED_FILES_MAP.md` 中同步记录改动摘要，或用 `git diff` 本地备份补丁文件。
+
+---
+
+## 6. Mac 侧 v1 IPA 实机验证与已落地的 4 项修复（2026-12-10）
+
+已在 **Mac (Apple Silicon) + Xcode 27.2 (`iPhoneOS27.2.sdk`) + .NET 9.0.321 (`/usr/local/share/dotnet`) + Godot 4.5.1 Mono** 完成 v1 IPA 打包并通过 SideStore 安装到 **iPhone 17 (iOS 27)**，实测可正常游玩至第二幕。期间解决的关键阻塞已全部固化进本仓：
+
+1. **纯 `.NET 9 NativeAOT`（`recovered/sts2.csproj`）**：移除 `net9.0-ios` 覆写（`Microsoft.iOS.Sdk` 会劫持 `Publish` 导致不生成 `sts2.dylib`），改用标准 `net9.0` + `Godot.NET.Sdk/4.5.1` 的 `iOSNativeAOT` 管线；同时为 Mac 本地 5 个游戏文件补全 `MegaCrit.Sts2.Core.Rooms.BackgroundAssets` 全限定名。
+2. **无账号导出 Xcode 工程（`recovered/export_presets.cfg` + `macos_build/build_ios.sh`）**：开启 `application/export_project_only=true`，无签名 `--ipa` 模式自动写入占位 Team ID（`0000000000`），避免 Godot 在无 Xcode 账号时执行 archive 失败。
+3. **iOS 27 强制 `UIScene` + FMOD 动态符号补丁（`macos_build/build_ios.sh` 自动注入）**：
+   - 在导出的 `dummy.cpp`（切换为 `sourcecode.cpp.objcpp`）中注入 `GodotSceneDelegate` 并在 `Info.plist` 注册 `UIApplicationSceneManifest`，修复 Xcode 27.2 链接应用在 iOS 27 启动触发 `___UIApplicationEvaluateRuntimeIssueForNoSceneLifecycleAdoption` (`SIGTRAP`) 的闪退；
+   - 导出 `uint32_t *load_all_fmod_plugins(void *, uint32_t *out_count)` 桩函数，修复 `libGodotFmod` 动态查找该符号为 `0x0` 导致的空指针崩溃。
+4. **1,518 张缺失的 iOS ASTC/ETC2 贴图重导（`recovered/project.godot` + Mac 本地 `.godot/imported/`）**：修正 Windows 侧 `.import` 误标 `etc2_astc` 导致的 `SpineMesh2D` 空贴图崩溃，在 Mac 上全量重导 `924 .astc.ctex` + `594 .etc2.ctex`（`SlayTheSpire2.pck` 补全至 `2.4 GB`），并在 `project.godot` 中设置 `textures/vram_compression/import_s3tc_bptc=false` 避免重复导入桌面贴图。
