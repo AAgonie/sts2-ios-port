@@ -12,8 +12,9 @@ Thumbs.db
 .vscode/
 .idea/
 
-# Local build outputs, backups, decomp dumps, and runtime logs
+# Local build outputs, backups, decomp dumps, release archives, and runtime logs
 macos_build/build/
+release_mods/
 backup/
 decomp/
 docs/*.log
@@ -31,6 +32,9 @@ recovered/*
 !recovered/sts2.csproj
 !recovered/sts2.sln
 !recovered/export_presets.cfg
+!recovered/claude_fool/
+recovered/claude_fool/*
+!recovered/claude_fool/default_settings.json
 !recovered/src/
 
 recovered/src/*
