@@ -9,6 +9,7 @@ set -euo pipefail
 #   ./build_ios.sh --team-id ABCDE12345         # Set Apple Team ID automatically
 #   ./build_ios.sh --bundle-id com.me.sts2      # Customize Bundle ID (free Apple ID needs unique ID)
 #   ./build_ios.sh --ipa                        # Also build unsigned/signed .ipa for SideStore
+#   ./build_ios.sh --code-only --ipa            # Fast incremental rebuild: C# NativeAOT (arm64 only) + IPA, skips 2.4GB PCK
 #   ./build_ios.sh --debug                      # Export Debug build instead of Release
 #   ./build_ios.sh --godot /path/to/Godot_mono  # Explicit path to Godot 4.5.1 Mono binary
 # ==============================================================================
@@ -22,6 +23,7 @@ XCODEPROJ="$BUILD_DIR/SlayTheSpire2.xcodeproj"
 TEAM_ID=""
 BUNDLE_ID=""
 BUILD_IPA=0
+CODE_ONLY=0
 EXPORT_MODE="release"
 GODOT_BIN=""
 OPEN_XCODE=1
@@ -31,11 +33,12 @@ while [[ $# -gt 0 ]]; do
         --team-id)   TEAM_ID="$2"; shift 2 ;;
         --bundle-id) BUNDLE_ID="$2"; shift 2 ;;
         --ipa|--sidestore) BUILD_IPA=1; OPEN_XCODE=0; shift ;;
+        --code-only) CODE_ONLY=1; shift ;;
         --debug)     EXPORT_MODE="debug"; shift ;;
         --godot)     GODOT_BIN="$2"; shift 2 ;;
         --no-open)   OPEN_XCODE=0; shift ;;
         -h|--help)
-            sed -n '3,14p' "$0"
+            sed -n '3,15p' "$0"
             exit 0
             ;;
         *)
@@ -183,22 +186,58 @@ p.write_text(txt, encoding='utf-8')
 " "$PRESETS" "$BUNDLE_ID"
 fi
 
-# 7. Export Xcode project (includes .NET 9 NativeAOT arm64 compilation + ASTC/ETC2 PCK)
+# 7. Export Xcode project (or fast --code-only arm64 C# NativeAOT rebuild)
 mkdir -p "$BUILD_DIR"
-echo "[INFO] Building C# NativeAOT & exporting iOS Xcode project ($EXPORT_MODE)..."
-echo "       (First export takes 3-8 minutes while .NET compiles arm64 NativeAOT & packs ~2.2GB assets)"
+EXPORT_CFG="ExportRelease"
+[[ "$EXPORT_MODE" == "debug" ]] && EXPORT_CFG="ExportDebug"
 
-if [[ "$EXPORT_MODE" == "debug" ]]; then
-    "$GODOT_BIN" --headless --path "$PROJECT_DIR" --export-debug "iOS" "$XCODEPROJ"
+if [[ "$CODE_ONLY" -eq 1 ]]; then
+    FW_DIR="$BUILD_DIR/SlayTheSpire2/dylibs/${EXPORT_CFG}/sts2_aot.xcframework/ios-arm64/sts2.framework"
+    DSYM_DIR="$BUILD_DIR/SlayTheSpire2/dylibs/${EXPORT_CFG}/sts2_aot.xcframework/ios-arm64/dSYMs"
+    if [[ ! -d "$XCODEPROJ" || ! -d "$FW_DIR" ]]; then
+        echo "[ERROR] --code-only requires an existing exported Xcode project at $XCODEPROJ and $FW_DIR." >&2
+        echo "        Run a full export without --code-only first." >&2
+        exit 1
+    fi
+    echo "[INFO] --code-only mode: recompiling C# NativeAOT (ios-arm64 only, skipping simulator & 2.4GB PCK)..."
+    TMP_PUBLISH="$PROJECT_DIR/.godot/mono/temp/bin/code-only-${EXPORT_CFG}-ios-arm64"
+    rm -rf "$TMP_PUBLISH"
+    dotnet publish "$PROJECT_DIR/sts2.csproj" \
+        -c "$EXPORT_CFG" \
+        -r ios-arm64 \
+        -p:GodotTargetPlatform=ios \
+        -p:NativeLib=Shared \
+        -o "$TMP_PUBLISH" \
+        -v:m
+
+    if [[ ! -f "$TMP_PUBLISH/sts2.dylib" ]]; then
+        echo "[ERROR] dotnet publish did not produce $TMP_PUBLISH/sts2.dylib" >&2
+        exit 1
+    fi
+    install_name_tool -id "@rpath/sts2.framework/sts2" "$TMP_PUBLISH/sts2.dylib"
+    cp -f "$TMP_PUBLISH/sts2.dylib" "$FW_DIR/sts2"
+    if [[ -d "$TMP_PUBLISH/sts2.framework.dSYM" && -d "$DSYM_DIR" ]]; then
+        rm -rf "$DSYM_DIR/sts2.framework.dSYM"
+        cp -R "$TMP_PUBLISH/sts2.framework.dSYM" "$DSYM_DIR/"
+    fi
+    rm -rf "$TMP_PUBLISH"
+    echo "[OK] Updated $FW_DIR/sts2 with freshly compiled arm64 NativeAOT binary."
 else
-    "$GODOT_BIN" --headless --path "$PROJECT_DIR" --export-release "iOS" "$XCODEPROJ"
-fi
+    echo "[INFO] Building C# NativeAOT & exporting iOS Xcode project ($EXPORT_MODE)..."
+    echo "       (First export takes 3-8 minutes while .NET compiles arm64 NativeAOT & packs ~2.2GB assets)"
 
-if [[ ! -d "$XCODEPROJ" ]]; then
-    echo "[ERROR] Godot export did not produce $XCODEPROJ" >&2
-    exit 1
+    if [[ "$EXPORT_MODE" == "debug" ]]; then
+        "$GODOT_BIN" --headless --path "$PROJECT_DIR" --export-debug "iOS" "$XCODEPROJ"
+    else
+        "$GODOT_BIN" --headless --path "$PROJECT_DIR" --export-release "iOS" "$XCODEPROJ"
+    fi
+
+    if [[ ! -d "$XCODEPROJ" ]]; then
+        echo "[ERROR] Godot export did not produce $XCODEPROJ" >&2
+        exit 1
+    fi
+    echo "[OK] Xcode project exported to: $XCODEPROJ"
 fi
-echo "[OK] Xcode project exported to: $XCODEPROJ"
 
 # 7b. Inject iOS 27+ UIScene lifecycle bridge (required when linking against Xcode 27 / iOS 27 SDK)
 echo "[INFO] Patching Xcode project for iOS 27 UIScene lifecycle compatibility..."

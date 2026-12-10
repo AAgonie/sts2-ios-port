@@ -51,6 +51,9 @@
 - `src/Core/Nodes/Combat/NTargetManager.cs` *(+STSPATCH)* — 双指取消选目标
 - `src/Core/Nodes/CommonUi/NCursorManager.cs` *(+STSPATCH)* — iOS 运行时跳过桌面自定义光标
 - `src/Core/Nodes/Screens/Settings/NSettingsPanel.cs` *(+STSPATCH)* — `UpdateNavigation()` 增加 `if (Content == null) return;` 防 P4Yu 启动 NRE
+- `src/Core/Nodes/Screens/Settings/NMsaaPaginator.cs` — iOS 运行时锁定禁用 2D MSAA（防止 460 PPI Retina 屏误开 4x/8x MSAA 导致 Metal Tile Resolve 卡顿）
+- `src/Core/Nodes/CommonUi/NBackButton.cs` & `NProceedButton.cs` — 接入 `IosMobileAdapter` 四角圆角安全区偏移（左下返回键 / 右下继续跳过键避让 iPhone 17 圆角与底部条）
+- `src/Mods/{P3Makoto/P3Makoto.Vfx/IdleWarmup,P4Yu/P4Yu/AllOutWarmup,P5Joker/P5Joker/Warmup,P5Joker/P5Joker/WarmupGame}.cs` — iOS 下禁止战斗中或非对应角色在主线程并发执行重型后台预热，并关闭预热 SubViewport 的 MSAA
 
 ### 4. 阶段 4a & 4c：内置功能、Mod 引导与兼容性修复（7 个文件）
 - `src/Core/Modding/ModManager.cs` — 调用 `BuiltInModBootstrap.InitializeAll()`，跳过桌面动态 DLL 扫描

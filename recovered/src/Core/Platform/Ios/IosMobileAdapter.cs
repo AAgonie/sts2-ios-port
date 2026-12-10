@@ -7,6 +7,7 @@ using MegaCrit.Sts2.Core.Nodes.Combat;
 using MegaCrit.Sts2.Core.Nodes.CommonUi;
 using MegaCrit.Sts2.Core.Nodes.HoverTips;
 using MegaCrit.Sts2.Core.Nodes.Relics;
+using MegaCrit.Sts2.Core.Saves;
 
 namespace MegaCrit.Sts2.Core.Platform.Ios;
 
@@ -39,7 +40,33 @@ public static class IosMobileAdapter
 	public static bool IsMobileTouch => IsIosRuntime || OS.HasFeature("mobile") || DisplayServer.IsTouchscreenAvailable() || SimulateIphone17;
 
 	/// <summary>
-	/// Returns Dynamic Island / Home Indicator / rounded corner insets mapped to logical viewport coordinates.
+	/// Applies iOS Retina performance tuning:
+	/// - Disables 2D/3D MSAA (invisible on 460 PPI 3x Retina displays, eliminates 2x-4x TBDR bandwidth & mid-frame tile-resolve stalls).
+	/// - Disables full-screen debanding pass on iOS.
+	/// </summary>
+	public static void ApplyIosPerformanceProfile(Window? window, SettingsSave? settings)
+	{
+		if (!IsIosRuntime)
+		{
+			return;
+		}
+		if (window != null && GodotObject.IsInstanceValid(window))
+		{
+			Rid viewportRid = window.GetViewportRid();
+			RenderingServer.ViewportSetMsaa2D(viewportRid, RenderingServer.ViewportMsaa.Disabled);
+			RenderingServer.ViewportSetMsaa3D(viewportRid, RenderingServer.ViewportMsaa.Disabled);
+			RenderingServer.ViewportSetUseDebanding(viewportRid, false);
+		}
+		if (settings != null && settings.Msaa > 0)
+		{
+			Log.Info($"[IosMobileAdapter] Overriding MSAA {settings.Msaa}x -> 0 (Disabled) for iOS Retina Metal performance.");
+			settings.Msaa = 0;
+		}
+	}
+
+	/// <summary>
+	/// Returns Dynamic Island / Home Indicator / iPhone 17 rounded-corner safe insets mapped to logical viewport coordinates.
+	/// Guarantees minimum corner clearance even on the side opposite the Dynamic Island and along the top curved glass bezel.
 	/// </summary>
 	public static SafeInsets GetLogicalSafeInsets(Viewport? viewport)
 	{
@@ -49,8 +76,8 @@ public static class IosMobileAdapter
 		}
 		if (SimulateIphone17 && !IsIosRuntime)
 		{
-			// Simulated iPhone 17 landscape (2622x1206 @ 3x): ~59pt Dynamic Island left, ~18pt corner right, ~21pt home bar bottom
-			return new SafeInsets(Left: 135f, Top: 0f, Right: 44f, Bottom: 48f);
+			// Simulated iPhone 17 landscape (2622x1206 @ 3x) with rounded-corner margins
+			return new SafeInsets(Left: 140f, Top: 16f, Right: 128f, Bottom: 54f);
 		}
 		if (!IsIosRuntime && !OS.HasFeature("android"))
 		{
@@ -77,7 +104,43 @@ public static class IosMobileAdapter
 		float top = MathF.Max(0f, safeArea.Position.Y * sy);
 		float right = MathF.Max(0f, (screenSize.X - (safeArea.Position.X + safeArea.Size.X)) * sx);
 		float bottom = MathF.Max(0f, (screenSize.Y - (safeArea.Position.Y + safeArea.Size.Y)) * sy);
+		if (IsIosRuntime)
+		{
+			// iPhone 17 rounded corners (~55pt squircle) & top-right Control Center gesture zone need explicit corner floor
+			left = MathF.Max(left, 118f);
+			right = MathF.Max(right, 128f);
+			top = MathF.Max(top, 16f);
+			bottom = MathF.Max(bottom, 54f);
+		}
 		return new SafeInsets(left, top, right, bottom);
+	}
+
+	public static Vector2 GetBackButtonSafeOffset(Viewport? viewport)
+	{
+		if (!IsMobileTouch)
+		{
+			return Vector2.Zero;
+		}
+		SafeInsets insets = GetLogicalSafeInsets(viewport);
+		if (insets.IsZero)
+		{
+			return Vector2.Zero;
+		}
+		return new Vector2(insets.Left * 0.85f, -insets.Bottom * 0.65f);
+	}
+
+	public static Vector2 GetProceedButtonSafeOffset(Viewport? viewport)
+	{
+		if (!IsMobileTouch)
+		{
+			return Vector2.Zero;
+		}
+		SafeInsets insets = GetLogicalSafeInsets(viewport);
+		if (insets.IsZero)
+		{
+			return Vector2.Zero;
+		}
+		return new Vector2(-insets.Right * 0.75f, -insets.Bottom * 0.55f);
 	}
 
 	private static (float Left, float Top, float Right, float Bottom, Vector2 Pos) GetOrRecordBase(Control ctrl)
@@ -99,15 +162,40 @@ public static class IosMobileAdapter
 			return;
 		}
 		SafeInsets insets = GetLogicalSafeInsets(topBar.GetViewport());
+		if (insets.IsZero)
+		{
+			return;
+		}
+		float topPad = MathF.Min(insets.Top, 18f);
 		if (topBar.LeftContainer != null && GodotObject.IsInstanceValid(topBar.LeftContainer))
 		{
 			var b = GetOrRecordBase(topBar.LeftContainer);
-			topBar.LeftContainer.OffsetLeft = b.Left + insets.Left * 0.85f;
+			topBar.LeftContainer.OffsetLeft = b.Left + insets.Left;
+			topBar.LeftContainer.OffsetRight = b.Right + insets.Left;
+			topBar.LeftContainer.OffsetTop = b.Top + topPad;
+			topBar.LeftContainer.OffsetBottom = b.Bottom + topPad;
 		}
 		if (topBar.RightContainer != null && GodotObject.IsInstanceValid(topBar.RightContainer))
 		{
 			var b = GetOrRecordBase(topBar.RightContainer);
-			topBar.RightContainer.OffsetRight = b.Right - insets.Right * 0.85f;
+			topBar.RightContainer.OffsetLeft = b.Left - insets.Right;
+			topBar.RightContainer.OffsetRight = b.Right - insets.Right;
+			topBar.RightContainer.OffsetTop = b.Top + topPad;
+			topBar.RightContainer.OffsetBottom = b.Bottom + topPad;
+		}
+		// Expand top-right button hitboxes slightly for comfortable thumb taps away from the rounded corner
+		Vector2 touchMin = new Vector2(92f, 92f);
+		if (topBar.Map != null && GodotObject.IsInstanceValid(topBar.Map))
+		{
+			topBar.Map.CustomMinimumSize = touchMin;
+		}
+		if (topBar.Deck != null && GodotObject.IsInstanceValid(topBar.Deck))
+		{
+			topBar.Deck.CustomMinimumSize = touchMin;
+		}
+		if (topBar.Pause != null && GodotObject.IsInstanceValid(topBar.Pause))
+		{
+			topBar.Pause.CustomMinimumSize = touchMin;
 		}
 	}
 
@@ -118,9 +206,14 @@ public static class IosMobileAdapter
 			return;
 		}
 		SafeInsets insets = GetLogicalSafeInsets(relicInventory.GetViewport());
+		if (insets.IsZero)
+		{
+			return;
+		}
 		var b = GetOrRecordBase(relicInventory);
-		relicInventory.OffsetLeft = b.Left + insets.Left * 0.85f;
-		relicInventory.OffsetRight = b.Right - insets.Right * 0.85f;
+		relicInventory.OffsetLeft = b.Left + insets.Left;
+		relicInventory.OffsetRight = b.Right - insets.Right;
+		relicInventory.OffsetTop = b.Top + MathF.Min(insets.Top, 18f) * 0.75f;
 	}
 
 	public static void ApplyCombatUiSafeArea(NCombatUi combatUi)
@@ -134,9 +227,9 @@ public static class IosMobileAdapter
 		{
 			return;
 		}
-		float leftPad = insets.Left * 0.8f;
-		float rightPad = insets.Right * 0.8f;
-		float bottomPad = insets.Bottom * 0.6f;
+		float leftPad = insets.Left * 0.9f;
+		float rightPad = insets.Right * 0.9f;
+		float bottomPad = insets.Bottom * 0.85f;
 
 		if (combatUi.EnergyCounterContainer != null && GodotObject.IsInstanceValid(combatUi.EnergyCounterContainer))
 		{
@@ -178,8 +271,8 @@ public static class IosMobileAdapter
 		if (combatUi.Hand != null && GodotObject.IsInstanceValid(combatUi.Hand))
 		{
 			var b = GetOrRecordBase(combatUi.Hand);
-			combatUi.Hand.OffsetTop = b.Top - insets.Bottom * 0.45f;
-			combatUi.Hand.OffsetBottom = b.Bottom - insets.Bottom * 0.45f;
+			combatUi.Hand.OffsetTop = b.Top - insets.Bottom * 0.65f;
+			combatUi.Hand.OffsetBottom = b.Bottom - insets.Bottom * 0.65f;
 		}
 	}
 
