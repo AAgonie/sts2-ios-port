@@ -239,11 +239,128 @@ else
     echo "[OK] Xcode project exported to: $XCODEPROJ"
 fi
 
-# 7b. Inject iOS 27+ UIScene lifecycle bridge (required when linking against Xcode 27 / iOS 27 SDK)
-echo "[INFO] Patching Xcode project for iOS 27 UIScene lifecycle compatibility..."
-if ! grep -q "GodotSceneDelegate" "$BUILD_DIR/SlayTheSpire2/dummy.cpp"; then
-cat >> "$BUILD_DIR/SlayTheSpire2/dummy.cpp" <<'EOF'
+# 7a. Inject raw mod files (PNG/WEBP/JPG/OGG/WAV/GLB/OTF/TTF) skipped by Godot's .import remap into SlayTheSpire2.pck
+# Mods (P3Makoto 0.15.48 Hero3D & SFX, P4Yu CharSelect & SFX, P5Joker SFX & fonts, P3/P5 CardArt JPGs, ClaudeFool UI/act/SFX)
+# read these paths directly via FileAccess.FileExists() / FileAccess.GetFileAsBytes() / FontFile.LoadDynamicFont().
+PCK_PATH="$BUILD_DIR/SlayTheSpire2.pck"
+if [[ -f "$PCK_PATH" ]]; then
+    echo "[INFO] Injecting raw mod assets & CJK font files into SlayTheSpire2.pck..."
+    python3 - "$PROJECT_DIR" "$PCK_PATH" <<'PYEOF'
+import hashlib, os, struct, sys
 
+project_dir, pck_path = sys.argv[1], sys.argv[2]
+MOD_DIRS = [
+    "p3makoto",
+    "p4yu",
+    "p5joker",
+    "claude_fool",
+    "claude_fool_text",
+    "p3cardart",
+    "p5cardart",
+]
+EXTRA_FILES = [
+    "fonts/jpn/NotoSansCJKjp-Bold.otf",
+    "fonts/jpn/NotoSansCJKjp-Medium.otf",
+]
+SKIP_SUFFIXES = (".import", ".uid", ".cs", ".tmp", ".bak")
+
+candidates = []
+for d in MOD_DIRS:
+    full_d = os.path.join(project_dir, d)
+    if not os.path.isdir(full_d):
+        continue
+    for dp, _, fnames in sorted(os.walk(full_d)):
+        for fn in sorted(fnames):
+            if fn.startswith(".") or fn.endswith(SKIP_SUFFIXES):
+                continue
+            full_p = os.path.join(dp, fn)
+            rel_p = os.path.relpath(full_p, project_dir).replace(os.sep, "/")
+            candidates.append((rel_p, full_p))
+
+for rel_p in EXTRA_FILES:
+    full_p = os.path.join(project_dir, rel_p)
+    if os.path.isfile(full_p):
+        candidates.append((rel_p, full_p))
+
+with open(pck_path, "r+b") as f:
+    hdr = f.read(128)
+    if hdr[:4] != b"GDPC":
+        raise RuntimeError(f"Invalid PCK magic: {hdr[:4]!r}")
+    ver, maj, min_, pat, flags = struct.unpack_from("<5I", hdr, 4)
+    if ver != 3 or (flags & 2) == 0 or (flags & 1) != 0:
+        raise RuntimeError(f"Unsupported PCK format: ver={ver} flags={flags}")
+    file_base, dir_base = struct.unpack_from("<QQ", hdr, 24)
+
+    f.seek(dir_base)
+    cnt = struct.unpack("<I", f.read(4))[0]
+    entries = {}
+    for _ in range(cnt):
+        plen = struct.unpack("<I", f.read(4))[0]
+        path = f.read(plen).rstrip(b"\x00").decode("utf-8")
+        foff, fsize = struct.unpack("<QQ", f.read(16))
+        md5 = f.read(16)
+        fflags = struct.unpack("<I", f.read(4))[0]
+        entries[path] = (foff, fsize, md5, fflags)
+
+    to_add = [(rel_p, full_p) for rel_p, full_p in candidates if rel_p not in entries]
+    if not to_add:
+        print(f"[OK] SlayTheSpire2.pck already contains all {len(candidates)} raw mod assets.")
+        sys.exit(0)
+
+    f.seek(dir_base)
+    added_bytes = 0
+    for rel_p, full_p in to_add:
+        cur = f.tell()
+        pad = (16 - ((cur - file_base) % 16)) % 16
+        if pad:
+            f.write(b"\x00" * pad)
+        foff = f.tell() - file_base
+        with open(full_p, "rb") as src:
+            data = src.read()
+        md5 = hashlib.md5(data).digest()
+        f.write(data)
+        entries[rel_p] = (foff, len(data), md5, 0)
+        added_bytes += len(data)
+
+    new_dir_base = f.tell()
+    sorted_paths = sorted(entries.keys(), key=lambda s: s.encode("utf-8"))
+    f.write(struct.pack("<I", len(sorted_paths)))
+    for path in sorted_paths:
+        foff, fsize, md5, fflags = entries[path]
+        pb = path.encode("utf-8")
+        plen = (len(pb) + 3) & ~3
+        if plen == 0:
+            plen = 4
+        f.write(struct.pack("<I", plen))
+        f.write(pb + b"\x00" * (plen - len(pb)))
+        f.write(struct.pack("<QQ", foff, fsize))
+        f.write(md5)
+        f.write(struct.pack("<I", fflags))
+    f.truncate()
+    f.seek(32)
+    f.write(struct.pack("<Q", new_dir_base))
+    print(f"[OK] Injected {len(to_add)} raw mod files (+{added_bytes / (1024 * 1024):.1f} MB) into SlayTheSpire2.pck (total {len(sorted_paths)} entries).")
+PYEOF
+fi
+
+# 7b. Inject iOS 27+ UIScene lifecycle bridge, FMOD plugin symbol stub, and iOS game two-swipe Home Indicator deferral
+echo "[INFO] Patching Xcode project for iOS 27 UIScene lifecycle & game edge-gesture deferral..."
+python3 - "$BUILD_DIR/SlayTheSpire2/dummy.cpp" <<'PYEOF'
+import pathlib, sys
+
+p = pathlib.Path(sys.argv[1])
+txt = p.read_text(encoding="utf-8") if p.exists() else ""
+marker = "// === STS2_IOS_PATCH_BEGIN ==="
+if marker in txt:
+    txt = txt[:txt.index(marker)].rstrip() + "\n"
+elif "GodotSceneDelegate" in txt:
+    # Strip legacy un-marked injection block from earlier builds
+    idx = txt.find("#import <UIKit/UIKit.h>")
+    if idx != -1:
+        txt = txt[:idx].rstrip() + "\n"
+
+patch = r'''
+// === STS2_IOS_PATCH_BEGIN ===
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
@@ -259,6 +376,49 @@ uint32_t *load_all_fmod_plugins(void *callbacks, uint32_t *out_count) {
 }
 
 static void *volatile _sts2_keep_fmod_plugins_sym __attribute__((used)) = (void *)&load_all_fmod_plugins;
+
+// Defer bottom/top/side system gestures (Home Indicator & Control Center) so dragging cards
+// requires two swipes to exit the game, matching native iOS games.
+static UIRectEdge sts2_preferredScreenEdgesDeferringSystemGestures(id self, SEL _cmd) {
+    (void)self;
+    (void)_cmd;
+    return UIRectEdgeAll;
+}
+
+static BOOL sts2_prefersHomeIndicatorAutoHidden(id self, SEL _cmd) {
+    (void)self;
+    (void)_cmd;
+    return NO;
+}
+
+static void sts2_patch_vc_class(Class cls) {
+    if (!cls) {
+        return;
+    }
+    SEL edgeSel = @selector(preferredScreenEdgesDeferringSystemGestures);
+    Method edgeMethod = class_getInstanceMethod(cls, edgeSel);
+    const char *edgeTypes = edgeMethod ? method_getTypeEncoding(edgeMethod) : "Q@:";
+    class_replaceMethod(cls, edgeSel, (IMP)sts2_preferredScreenEdgesDeferringSystemGestures, edgeTypes);
+
+    SEL homeSel = @selector(prefersHomeIndicatorAutoHidden);
+    Method homeMethod = class_getInstanceMethod(cls, homeSel);
+    const char *homeTypes = homeMethod ? method_getTypeEncoding(homeMethod) : "B@:";
+    class_replaceMethod(cls, homeSel, (IMP)sts2_prefersHomeIndicatorAutoHidden, homeTypes);
+}
+
+static void sts2_apply_edge_deferral(UIViewController *vc) {
+    if (!vc) {
+        return;
+    }
+    sts2_patch_vc_class([vc class]);
+    [vc setNeedsUpdateOfScreenEdgesDeferringSystemGestures];
+    [vc setNeedsUpdateOfHomeIndicatorAutoHidden];
+}
+
+__attribute__((constructor))
+static void sts2_patch_godot_vc_gestures(void) {
+    sts2_patch_vc_class(NSClassFromString(@"GDTViewController"));
+}
 
 @interface GodotSceneDelegate : UIResponder <UIWindowSceneDelegate>
 @property (strong, nonatomic) UIWindow *window;
@@ -303,6 +463,7 @@ static void *volatile _sts2_keep_fmod_plugins_sym __attribute__((used)) = (void 
     existingWindow.frame = windowScene.coordinateSpace.bounds;
     self.window = existingWindow;
     [existingWindow makeKeyAndVisible];
+    sts2_apply_edge_deferral(existingWindow.rootViewController);
 }
 
 - (void)sceneDidBecomeActive:(UIScene *)scene {
@@ -310,6 +471,7 @@ static void *volatile _sts2_keep_fmod_plugins_sym __attribute__((used)) = (void 
     if (appDelegate && [appDelegate respondsToSelector:@selector(applicationDidBecomeActive:)]) {
         [appDelegate applicationDidBecomeActive:[UIApplication sharedApplication]];
     }
+    sts2_apply_edge_deferral(self.window.rootViewController);
 }
 
 - (void)sceneWillResignActive:(UIScene *)scene {
@@ -334,8 +496,10 @@ static void *volatile _sts2_keep_fmod_plugins_sym __attribute__((used)) = (void 
 }
 
 @end
-EOF
-fi
+// === STS2_IOS_PATCH_END ===
+'''
+p.write_text(txt + patch, encoding="utf-8")
+PYEOF
 
 python3 -c '
 import pathlib, sys

@@ -8,7 +8,7 @@
 
 | 路径 | 职责 |
 | --- | --- |
-| `recovered/src/Core/Platform/Ios/IosMobileAdapter.cs` | iPhone 17 19.5:9 安全区计算（`DisplayServer.GetDisplaySafeArea()` + `--simulate-iphone17`）、顶部栏/遗物栏/战斗 UI 安全区偏移、全局触控辅助节点 `IosTouchInputOverlay`（0.32s 长按锁定 HoverTip + 轻触清除粘滞提示 + 双指取消检测） |
+| `recovered/src/Core/Platform/Ios/IosMobileAdapter.cs` | iPhone 17 19.5:9 安全区计算（`DisplayServer.GetDisplaySafeArea()` + `--simulate-iphone17`）、顶部栏/遗物栏/战斗 UI/左下角「查看升级」/图鉴侧栏避让灵动岛安全区偏移、iOS Retina 禁用 MSAA/Debanding、全局触控辅助节点 `IosTouchInputOverlay`（0.32s 长按锁定 HoverTip + 轻触清除粘滞提示 + 双指取消检测） |
 | `recovered/src/Core/Platform/Ios/PortFeatures.cs` | 自重写内置 `EnsureUnlockAll()`（替代 Mod 13）与 `ExecuteQuickSlAsync()`（替代 Mod 11，含 `NModalContainer.Instance?.Clear()` 防弹窗残留） |
 | `recovered/src/Core/Platform/Ios/BuiltInModBootstrap.cs` | 6 个静态编织 Mod 的统一初始化入口（支持 `--no-builtin-mods`）、自动灌入 `default_settings.json`、`PortCharSelectBg.InstantiateBackground`（静态替代 6 处选人背景 Transpiler） |
 | `recovered/src/Core/Modding/HarmonyCompat.cs` | 零 Emit / 100% NativeAOT 的 `HarmonyLib` 兼容垫片，基于 .NET 9 `[UnsafeAccessor]` 实现全部 9 组 `FieldRefAccess<T, F>` + `Traverse` + `AccessTools` |
@@ -52,8 +52,10 @@
 - `src/Core/Nodes/CommonUi/NCursorManager.cs` *(+STSPATCH)* — iOS 运行时跳过桌面自定义光标
 - `src/Core/Nodes/Screens/Settings/NSettingsPanel.cs` *(+STSPATCH)* — `UpdateNavigation()` 增加 `if (Content == null) return;` 防 P4Yu 启动 NRE
 - `src/Core/Nodes/Screens/Settings/NMsaaPaginator.cs` — iOS 运行时锁定禁用 2D MSAA（防止 460 PPI Retina 屏误开 4x/8x MSAA 导致 Metal Tile Resolve 卡顿）
-- `src/Core/Nodes/CommonUi/NBackButton.cs` & `NProceedButton.cs` — 接入 `IosMobileAdapter` 四角圆角安全区偏移（左下返回键 / 右下继续跳过键避让 iPhone 17 圆角与底部条）
-- `src/Mods/{P3Makoto/P3Makoto.Vfx/IdleWarmup,P4Yu/P4Yu/AllOutWarmup,P5Joker/P5Joker/Warmup,P5Joker/P5Joker/WarmupGame}.cs` — iOS 下禁止战斗中或非对应角色在主线程并发执行重型后台预热，并关闭预热 SubViewport 的 MSAA
+- `src/Core/Nodes/CommonUi/NBackButton.cs` & `NProceedButton.cs` — 接入 `IosMobileAdapter` 四角圆角安全区偏移；修复 `NBackButton` 隐藏位置 `_hidePos` 确保移出屏幕左侧（消除底层页面返回键重影）
+- `src/Core/Nodes/Screens/CardLibrary/NCardLibrary.cs` — 接入 `IosMobileAdapter.ApplyCardLibrarySafeArea(this)` 让图鉴左侧筛选栏避开 iPhone 17 灵动岛与底部圆角
+- `src/Core/Nodes/Screens/NCardsViewScreen.cs` & `src/Core/Nodes/Screens/CardSelection/{NDeckUpgradeSelectScreen,NDeckTransformSelectScreen}.cs` — 接入 `IosMobileAdapter.ApplyBottomLeftCornerSafeArea` 让左下角「查看升级」勾选框避开圆角并扩大点击热区
+- `src/Mods/{P3Makoto/P3Makoto.Vfx/IdleWarmup,P3Makoto/P3Makoto.Vfx/HeroStage,P4Yu/P4Yu/AllOutWarmup,P5Joker/P5Joker/Warmup,P5Joker/P5Joker/WarmupGame}.cs` — iOS 下禁止战斗中或非对应角色在主线程并发执行重型后台预热，并关闭预热 SubViewport 与 P3 3D 牌堆 SubViewport 的 MSAA
 
 ### 4. 阶段 4a & 4c：内置功能、Mod 引导与兼容性修复（7 个文件）
 - `src/Core/Modding/ModManager.cs` — 调用 `BuiltInModBootstrap.InitializeAll()`，跳过桌面动态 DLL 扫描
@@ -75,8 +77,8 @@
 
 - **189 个纯静态编织核心 C# 文件**：由 `tools/StaticPatcher` 自动写入 `// <STSPATCH:BEGIN> ... // <STSPATCH:END>` 块（共覆盖 291 个目标成员 / 513 条补丁）。
 - **2 个手改 ClaudeFool 触控场景**（位于 Mac 本地 `recovered/scenes/`）：
-  - `recovered/scenes/combat/fool_combat_ui.tscn` — 新增 `InputEventMagnifyGesture` 捏合缩放 + 王冠 `0.55s` 长按调用 `cycle_fx()`
-  - `recovered/scenes/combat/energy_counters/fool_energy_counter.tscn` — 新增 `InputEventMagnifyGesture` 捏合缩放 + 能量球 `0.55s` 长按切换 UI 样式（使用显式类型 `var tm: Vector2 = ...`）
+  - `recovered/scenes/combat/fool_combat_ui.tscn` — 新增 `InputEventMagnifyGesture` 捏合缩放 + 王冠 `0.55s` 长按调用 `cycle_fx()` + 为 `_font`/`_tip` 增加 `FontVariation` CJK 字体回退（`source_han_serif_sc_bold_shared.tres`，消除中文方块乱码）
+  - `recovered/scenes/combat/energy_counters/fool_energy_counter.tscn` — 新增 `InputEventMagnifyGesture` 捏合缩放 + 能量球 `0.55s` 长按切换 UI 样式（使用显式类型 `var tm: Vector2 = ...`）+ 为 `_tip` 增加 CJK 字体回退
 - **Mod 源码关键适配点**（位于 Mac 本地 `recovered/src/Mods/`）：
   - `P3Makoto` / `P4Yu` / `P5Joker` 的 `ModEntry.MountLocalContent()` 与 `P3Makoto.CanPatch()` 直接返回 `true`（资源已原生并入工程；`P5Joker` 保留 `JokerRig.Standalone = !Perf.Mobile`）
   - `P5Joker/DamagePatch.cs`：`TargetMethods()` 返回 `Array.Empty<MethodBase>()`（消除最后一条 `IL3050`）

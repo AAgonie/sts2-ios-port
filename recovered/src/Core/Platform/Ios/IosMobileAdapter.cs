@@ -126,7 +126,9 @@ public static class IosMobileAdapter
 		{
 			return Vector2.Zero;
 		}
-		return new Vector2(insets.Left * 0.85f, -insets.Bottom * 0.65f);
+		// BackButton is already ~244px above the bottom edge (offset_bottom = -244),
+		// so only horizontal safe-area clearance is needed (avoids overlapping CardLibrary sidebar items).
+		return new Vector2(insets.Left * 0.85f, 0f);
 	}
 
 	public static Vector2 GetProceedButtonSafeOffset(Viewport? viewport)
@@ -166,7 +168,9 @@ public static class IosMobileAdapter
 		{
 			return;
 		}
-		float topPad = MathF.Min(insets.Top, 18f);
+		// Horizontal insets (>= 118/128px) already clear the iPhone 17 rounded top corners;
+		// keep vertical offset minimal so icons stay flush inside the 100px stone BgImage without protruding.
+		const float topPad = 2f;
 		if (topBar.LeftContainer != null && GodotObject.IsInstanceValid(topBar.LeftContainer))
 		{
 			var b = GetOrRecordBase(topBar.LeftContainer);
@@ -183,8 +187,8 @@ public static class IosMobileAdapter
 			topBar.RightContainer.OffsetTop = b.Top + topPad;
 			topBar.RightContainer.OffsetBottom = b.Bottom + topPad;
 		}
-		// Expand top-right button hitboxes slightly for comfortable thumb taps away from the rounded corner
-		Vector2 touchMin = new Vector2(92f, 92f);
+		// Keep top-right buttons wider for thumb taps while staying <= 78px tall so they fit cleanly inside the stone bar.
+		Vector2 touchMin = new Vector2(86f, 78f);
 		if (topBar.Map != null && GodotObject.IsInstanceValid(topBar.Map))
 		{
 			topBar.Map.CustomMinimumSize = touchMin;
@@ -213,7 +217,90 @@ public static class IosMobileAdapter
 		var b = GetOrRecordBase(relicInventory);
 		relicInventory.OffsetLeft = b.Left + insets.Left;
 		relicInventory.OffsetRight = b.Right - insets.Right;
-		relicInventory.OffsetTop = b.Top + MathF.Min(insets.Top, 18f) * 0.75f;
+		relicInventory.OffsetTop = b.Top + 2f;
+	}
+
+	/// <summary>
+	/// Moves bottom-left corner controls (such as the "View Upgrades" checkbox) inward
+	/// from the iPhone 17 rounded bottom-left bezel and enlarges their touch hit target.
+	/// </summary>
+	public static void ApplyBottomLeftCornerSafeArea(Control? control)
+	{
+		if (!IsMobileTouch || control == null || !GodotObject.IsInstanceValid(control))
+		{
+			return;
+		}
+		SafeInsets insets = GetLogicalSafeInsets(control.GetViewport());
+		if (insets.IsZero)
+		{
+			return;
+		}
+		var b = GetOrRecordBase(control);
+		float leftPad = insets.Left * 0.85f;
+		float bottomPad = insets.Bottom * 0.9f;
+		control.OffsetLeft = b.Left + leftPad;
+		control.OffsetRight = b.Right + leftPad + 24f;
+		control.OffsetTop = b.Top - bottomPad - 8f;
+		control.OffsetBottom = b.Bottom - bottomPad;
+		if (control.CustomMinimumSize.Y < 72f)
+		{
+			control.CustomMinimumSize = new Vector2(MathF.Max(control.CustomMinimumSize.X, 280f), 72f);
+		}
+	}
+
+	/// <summary>
+	/// Adapts the Card Library (Compendium) screen so its left filter sidebar clears the
+	/// iPhone 17 Dynamic Island & bottom-left rounded corner, while extending the sidebar
+	/// backdrop seamlessly to the left edge.
+	/// </summary>
+	public static void ApplyCardLibrarySafeArea(Control library)
+	{
+		if (!IsMobileTouch || !GodotObject.IsInstanceValid(library))
+		{
+			return;
+		}
+		SafeInsets insets = GetLogicalSafeInsets(library.GetViewport());
+		if (insets.IsZero)
+		{
+			return;
+		}
+		Control? sidebar = library.GetNodeOrNull<Control>("Sidebar");
+		if (sidebar != null && GodotObject.IsInstanceValid(sidebar))
+		{
+			var b = GetOrRecordBase(sidebar);
+			sidebar.OffsetRight = b.Right + insets.Left;
+			MarginContainer? mc = sidebar.GetNodeOrNull<MarginContainer>("MarginContainer");
+			if (mc != null && GodotObject.IsInstanceValid(mc))
+			{
+				mc.AddThemeConstantOverride("margin_left", 16 + (int)MathF.Ceiling(insets.Left));
+				mc.AddThemeConstantOverride("margin_top", 20);
+				mc.AddThemeConstantOverride("margin_bottom", 16 + (int)MathF.Ceiling(insets.Bottom * 0.75f));
+			}
+		}
+		Control? cardGrid = library.GetNodeOrNull<Control>("CardGrid");
+		if (cardGrid != null && GodotObject.IsInstanceValid(cardGrid))
+		{
+			var b = GetOrRecordBase(cardGrid);
+			cardGrid.OffsetLeft = b.Left + insets.Left;
+			cardGrid.OffsetRight = b.Right - insets.Right * 0.55f;
+		}
+		Control? noResults = library.GetNodeOrNull<Control>("NoResultsLabel");
+		if (noResults != null && GodotObject.IsInstanceValid(noResults))
+		{
+			var b = GetOrRecordBase(noResults);
+			noResults.OffsetLeft = b.Left + insets.Left;
+		}
+		Control? cardCount = library.GetNodeOrNull<Control>("CardCountLabel");
+		if (cardCount != null && GodotObject.IsInstanceValid(cardCount))
+		{
+			var b = GetOrRecordBase(cardCount);
+			float rPad = insets.Right * 0.75f;
+			float bPad = insets.Bottom * 0.75f;
+			cardCount.OffsetLeft = b.Left - rPad;
+			cardCount.OffsetRight = b.Right - rPad;
+			cardCount.OffsetTop = b.Top - bPad;
+			cardCount.OffsetBottom = b.Bottom - bPad;
+		}
 	}
 
 	public static void ApplyCombatUiSafeArea(NCombatUi combatUi)
