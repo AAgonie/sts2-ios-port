@@ -9,7 +9,7 @@
 | 路径 | 职责 |
 | --- | --- |
 | `recovered/src/Core/Platform/Ios/IosMobileAdapter.cs` | iPhone 17 19.5:9 安全区计算（`DisplayServer.GetDisplaySafeArea()` + `--simulate-iphone17`）、顶部栏/遗物栏/战斗 UI/左下角「查看升级」/图鉴侧栏避让灵动岛安全区偏移、iOS Retina 禁用 MSAA/Debanding、全局触控辅助节点 `IosTouchInputOverlay`（0.32s 长按锁定 HoverTip + 轻触清除粘滞提示 + 双指取消检测） |
-| `recovered/src/Core/Platform/Ios/PortFeatures.cs` | 自重写内置 `EnsureUnlockAll()`（替代 Mod 13）与 `ExecuteQuickSlAsync()`（替代 Mod 11，含 `NModalContainer.Instance?.Clear()` 防弹窗残留） |
+| `recovered/src/Core/Platform/Ios/PortFeatures.cs` | 自重写内置 `EnsureUnlockAll()`（替代 Mod 13）与 `ExecuteQuickSlAsync()`（替代 Mod 11；iOS 直接释放旧 `NRun` 并清理瞬态缓存后重载存档，不经过 `NMainMenu` 避免 `+1.3 GB` 往返内存尖峰） |
 | `recovered/src/Core/Platform/Ios/BuiltInModBootstrap.cs` | 6 个静态编织 Mod 的统一初始化入口（支持 `--no-builtin-mods`）、自动灌入 `default_settings.json`、`PortCharSelectBg.InstantiateBackground`（静态替代 6 处选人背景 Transpiler） |
 | `recovered/src/Core/Modding/HarmonyCompat.cs` | 零 Emit / 100% NativeAOT 的 `HarmonyLib` 兼容垫片，基于 .NET 9 `[UnsafeAccessor]` 实现全部 9 组 `FieldRefAccess<T, F>` + `Traverse` + `AccessTools` |
 | `recovered/src/Core/Debug/SentryStubs.cs` | Sentry / Sentry.Godot 空桩类型，解除对 `Sentry.dll` / `Sentry.Godot.dll` 的依赖 |
@@ -41,7 +41,7 @@
 - `src/Core/Saves/Migrations/SerializableRuns/0013_SerializableRunV13ToV14.cs` — 同上
 
 ### 3. 阶段 3：iPhone 17 安全区、宽屏与触控接入（10 个文件）
-- `src/Core/Nodes/NGame.cs` — 离线跳过 Steam、iOS/模拟 iPhone 17 强制 `AspectRatioSetting.Auto` + `Expand`（`1680x1080`）、挂载 `IosTouchInputOverlay`、跳过桌面窗口/VSync 调用、开启编辑器 AutoSlay 支持；iOS 返回主菜单（`ReturnToMainMenu` / `GoToTimeline`）先执行 `RunManager.Instance.CleanUp()`（确保 `NMapScreen` 等完成事件解绑）再 `RootSceneContainer.ClearCurrentScene()` 卸载旧场景并调用 `PreloadManager.UnloadNonCommonAssetsForIos()` + `IosMobileAdapter.TrimMemoryOnIos()`，接入 `IosMobileAdapter.InstallDiagnostics()` / `LogDiag()` 写入 `user://ios_debug.log`
+- `src/Core/Nodes/NGame.cs` — 离线跳过 Steam、iOS/模拟 iPhone 17 强制 `AspectRatioSetting.Auto` + `Expand`（`1680x1080`）、挂载 `IosTouchInputOverlay`、跳过桌面窗口/VSync 调用、开启编辑器 AutoSlay 支持；iOS 返回主菜单（`ReturnToMainMenu` / `GoToTimeline`）先执行 `RunManager.Instance.CleanUp()` 再 `RootSceneContainer.ClearCurrentScene()` 卸载旧场景并调用 `PreloadManager.UnloadNonCommonAssetsForIos()` + `IosMobileAdapter.TrimMemoryOnIos()`；`StartRun()` 在进入新局后立即清理选人界面遗留资源与 Mod 纹理缓存；接入 `IosMobileAdapter.InstallDiagnostics()` / `LogDiag()` 写入 `user://ios_debug.log`
 - `src/Core/Nodes/Screens/Map/NMapScreen.cs` & `src/Core/Helpers/TaskHelper.cs` — `NMapScreen.OnMapChanged()` 增加已释放节点保护并自动解绑 `MapChanged`；`TaskHelper.LogTaskExceptions` 同步将后台任务异常写入 `user://ios_debug.log`
 - `src/Core/Nodes/NSceneContainer.cs` — 新增 `ClearCurrentScene()` 支持切场景前立即分离并释放当前场景树
 - `src/Core/Assets/PreloadManager.cs` & `src/Core/Assets/AssetLoadingSession.cs` — iOS 下 `LoadCommonAndMainMenuAssets()` 仅预加载 `CommonAssets + MainMenuEssentials`（避免同时常驻全部 27 个子界面和 6 角色选人背景触发 Jetsam OOM，其余子界面按需懒加载），新增 `UnloadNonCommonAssetsForIos()` 立即回收旧局缓存，并将 iOS 异步加载并发批大小由 `128` 限流至 `8`
@@ -58,11 +58,11 @@
 - `src/Core/Nodes/CommonUi/NBackButton.cs` & `NProceedButton.cs` — 接入 `IosMobileAdapter` 四角圆角安全区偏移；修复 `NBackButton` 隐藏位置 `_hidePos` 确保移出屏幕左侧（消除底层页面返回键重影）
 - `src/Core/Nodes/Screens/CardLibrary/NCardLibrary.cs` — 接入 `IosMobileAdapter.ApplyCardLibrarySafeArea(this)` 让图鉴左侧筛选栏避开 iPhone 17 灵动岛与底部圆角
 - `src/Core/Nodes/Screens/NCardsViewScreen.cs` & `src/Core/Nodes/Screens/CardSelection/{NDeckUpgradeSelectScreen,NDeckTransformSelectScreen}.cs` — 接入 `IosMobileAdapter.ApplyBottomLeftCornerSafeArea` 让左下角「查看升级」勾选框避开圆角并扩大点击热区
-- `src/Mods/{P3Makoto/P3Makoto.Vfx/IdleWarmup,P3Makoto/P3Makoto.Vfx/HeroStage,P4Yu/P4Yu/AllOutWarmup,P4Yu/P4Yu/P4Fx,P5Joker/P5Joker/Warmup,P5Joker/P5Joker/WarmupGame}.cs` — iOS 下彻底关闭三大 Persona Mod 的跨角色后台预热（改为按需加载，防止游玩战士时额外常驻 P3 3D 舞台/P5 3D 预热/P4 40+ Shader 预编译与 72 条 OGG 触发 3.4GB Jetsam），关闭 P3 3D 牌堆 SubViewport MSAA，并新增 `P4Fx.ClearTexCache()` 供切场景释放纹理缓存
+- `src/Mods/{P3Makoto/P3Makoto.Vfx/IdleWarmup,P3Makoto/P3Makoto.Vfx/HeroStage,P3Makoto/P3Makoto.Vfx/ThemeFx,P3Makoto/P3Makoto.Vfx/Personas,P3Makoto/P3Makoto.Vfx/ShopAssets,P4Yu/P4Yu/AllOutWarmup,P4Yu/P4Yu/P4Fx,P5Joker/P5Joker/Fx,P5Joker/P5Joker/Warmup,P5Joker/P5Joker/WarmupGame}.cs` — iOS 下彻底关闭三大 Persona Mod 的跨角色后台预热（改为按需加载），关闭 P3 3D 牌堆 SubViewport MSAA，并分别新增 `ClearTexCache()` 供切场景与 `StartRun` 释放选人及特效纹理缓存
 
 ### 4. 阶段 4a & 4c：内置功能、Mod 引导与兼容性修复（7 个文件）
 - `src/Core/Modding/ModManager.cs` — 调用 `BuiltInModBootstrap.InitializeAll()`，跳过桌面动态 DLL 扫描
-- `src/Core/Nodes/Screens/MainMenu/NMainMenu.cs` — `_Ready()` 调用 `PortFeatures.EnsureUnlockAll()`，iOS 隐藏 Quit 按钮，并在就绪时记录 `IosMobileAdapter.LogDiag("MainMenu:ready")`
+- `src/Core/Nodes/Screens/MainMenu/NMainMenu.cs` — `_Ready()` 调用 `PortFeatures.EnsureUnlockAll()`，iOS 隐藏 Quit 按钮，并在就绪及 1 秒后记录 `IosMobileAdapter.LogDiag("MainMenu:ready")` / `"MainMenu:1s_later"`
 - `src/Core/Nodes/Screens/PauseMenu/NPauseMenu.cs` — 克隆 `_saveAndQuitButton` 新增触控按钮「快速重读 / Quick SL」绑定 `PortFeatures.ExecuteQuickSlAsync()`
 - `src/Core/Nodes/Animation/NSpineAutoPlayer.cs` — 兼容 ClaudeFool 2 动画选人骨架（动画数 `>= 1` 时播放第 0 个，不再抛异常）
 - `src/Core/Nodes/CommonUi/NModalContainer.cs` — `OpenModal` 失效句柄自动清理与冲突日志增强

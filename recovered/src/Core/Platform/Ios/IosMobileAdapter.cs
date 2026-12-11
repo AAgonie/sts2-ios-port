@@ -474,18 +474,27 @@ public static class IosMobileAdapter
 		{
 			return;
 		}
-		try
-		{
-			global::P4Yu.P4Fx.ClearTexCache();
-		}
-		catch (Exception ex)
-		{
-			Log.Warn($"[IosMobileAdapter] TrimMemoryOnIos P4Fx cleanup failed: {ex.Message}");
-		}
+		TrimModCache("P4Yu.P4Fx", global::P4Yu.P4Fx.ClearTexCache);
+		TrimModCache("P5Joker.Fx", global::P5Joker.Fx.ClearTexCache);
+		TrimModCache("P3Makoto.ThemeFx", global::P3Makoto.Vfx.ThemeFx.ClearTexCache);
+		TrimModCache("P3Makoto.Personas", global::P3Makoto.Vfx.Personas.ClearTexCache);
+		TrimModCache("P3Makoto.ShopAssets", global::P3Makoto.Vfx.ShopAssets.ClearTexCache);
 		GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
 		GC.WaitForPendingFinalizers();
 		GC.Collect();
 		Log.Info("[IosMobileAdapter] Trimmed memory for iOS Jetsam safety.");
+	}
+
+	private static void TrimModCache(string name, Action clearAction)
+	{
+		try
+		{
+			clearAction();
+		}
+		catch (Exception ex)
+		{
+			Log.Warn($"[IosMobileAdapter] TrimMemoryOnIos {name} cleanup failed: {ex.Message}");
+		}
 	}
 
 	public static bool IsTwoFingerCancelTap(InputEvent inputEvent)

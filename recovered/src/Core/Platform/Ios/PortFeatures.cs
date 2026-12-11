@@ -4,11 +4,13 @@ using Godot;
 using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.DevConsole;
 using MegaCrit.Sts2.Core.DevConsole.ConsoleCommands;
+using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Localization;
 using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Multiplayer;
 using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.Audio;
+using MegaCrit.Sts2.Core.Nodes.GodotExtensions;
 using MegaCrit.Sts2.Core.Nodes.HoverTips;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
@@ -65,7 +67,8 @@ public static class PortFeatures
 	}
 
 	/// <summary>
-	/// Reloads the current run from the last saved room state (equivalent to Save &amp; Quit -> Continue).
+	/// Reloads the current run directly from the last saved room state WITHOUT instantiating NMainMenu.
+	/// Avoids the heavy ReturnToMainMenu -> NMainMenu -> LoadRun double-allocation spike on iOS.
 	/// Replaces mod 11 QuickSL without hotkeys or JmcModLib.
 	/// </summary>
 	public static async Task ExecuteQuickSlAsync()
@@ -77,31 +80,63 @@ public static class PortFeatures
 		_quickSlInProgress = true;
 		try
 		{
-			Log.Info("[PortFeatures/QuickSL] Starting quick reload of current run...");
+			Log.Info("[PortFeatures/QuickSL] Starting direct quick reload of current run...");
+			IosMobileAdapter.LogDiag("QuickSL:start");
 			NHoverTipSet.Clear();
 			NRunMusicController.Instance?.StopMusic();
-			await NGame.Instance.ReturnToMainMenu();
+			NAudioManager.Instance?.StopMusic();
+
+			// Fast 0.18s neutral fade (no character embark cutscene)
+			await NGame.Instance.Transition.FadeOut(0.18f, "res://materials/transitions/fade_transition_mat.tres");
+			IosMobileAdapter.LogDiag("QuickSL:after_fadeout");
+
+			// Clean up run state FIRST while NRun / NMapScreen are still alive so events unsubscribe cleanly
+			RunManager.Instance.CleanUp();
 			MegaCrit.Sts2.Core.Nodes.CommonUi.NModalContainer.Instance?.Clear();
+
+			// Free old NRun scene tree and wait 2 frames so Godot/Metal reclaim scene nodes & textures
+			NGame.Instance.RootSceneContainer.ClearCurrentScene();
+			await NGame.Instance.AwaitProcessFrame();
+			await NGame.Instance.AwaitProcessFrame();
+
+			// Wait for any in-flight save before reading current_run.save
+			Task? saveTask = SaveManager.Instance.CurrentRunSaveTask;
+			if (saveTask != null)
+			{
+				try
+				{
+					await saveTask;
+				}
+				catch (Exception ex)
+				{
+					Log.Error($"[PortFeatures/QuickSL] Save task failed before reload: {ex}");
+				}
+			}
+
+			// Trim transient mod texture caches & GC while keeping RunSet/Act cached (zero unload+reload churn)
+			IosMobileAdapter.TrimMemoryOnIos();
+			await NGame.Instance.AwaitProcessFrame();
+			IosMobileAdapter.LogDiag("QuickSL:after_trim");
 
 			ReadSaveResult<SerializableRun> readResult = SaveManager.Instance.LoadRunSave();
 			if (readResult == null || !readResult.Success || readResult.SaveData == null)
 			{
-				Log.Warn($"[PortFeatures/QuickSL] No readable run save found (status={readResult?.Status}); staying on main menu.");
+				Log.Warn($"[PortFeatures/QuickSL] No readable run save found (status={readResult?.Status}); returning to main menu.");
+				await NGame.Instance.ReturnToMainMenu();
 				return;
 			}
 
-			NAudioManager.Instance?.StopMusic();
 			SerializableRun serializableRun = readResult.SaveData;
 			RunState runState = RunState.FromSerializable(serializableRun);
 			await RunManager.Instance.SetUpSavedSingleplayer(runState, serializableRun);
+			IosMobileAdapter.LogDiag("QuickSL:after_setup");
+
 			Log.Info($"[PortFeatures/QuickSL] Reloading {runState.GameMode} run with character: {serializableRun.Players[0].CharacterId}");
-			// Use fast neutral fade instead of CharacterSelectTransitionPath so character mods (e.g. P4Yu Embark)
-			// do not play a 2s embark cutscene during QuickSL.
-			await NGame.Instance.Transition.FadeOut(0.18f, "res://materials/transitions/fade_transition_mat.tres");
 			NGame.Instance.ReactionContainer.InitializeNetworking(new NetSingleplayerGameService());
 			await NGame.Instance.LoadRun(runState, serializableRun.PreFinishedRoom);
 			await NGame.Instance.Transition.FadeIn(0.35f);
-			Log.Info("[PortFeatures/QuickSL] Quick reload complete.");
+			IosMobileAdapter.LogDiag("QuickSL:done");
+			Log.Info("[PortFeatures/QuickSL] Direct quick reload complete.");
 		}
 		catch (Exception ex)
 		{
