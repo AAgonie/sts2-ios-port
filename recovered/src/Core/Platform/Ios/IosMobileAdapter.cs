@@ -363,6 +363,30 @@ public static class IosMobileAdapter
 		}
 	}
 
+	/// <summary>
+	/// Releases heavy cached mod textures and nudges GC during major scene transitions
+	/// (such as returning to the main menu) to stay safely under iOS Jetsam limits.
+	/// </summary>
+	public static void TrimMemoryOnIos()
+	{
+		if (!IsIosRuntime)
+		{
+			return;
+		}
+		try
+		{
+			global::P4Yu.P4Fx.ClearTexCache();
+		}
+		catch (Exception ex)
+		{
+			Log.Warn($"[IosMobileAdapter] TrimMemoryOnIos P4Fx cleanup failed: {ex.Message}");
+		}
+		GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+		GC.WaitForPendingFinalizers();
+		GC.Collect();
+		Log.Info("[IosMobileAdapter] Trimmed memory for iOS Jetsam safety.");
+	}
+
 	public static bool IsTwoFingerCancelTap(InputEvent inputEvent)
 	{
 		return inputEvent is InputEventScreenTouch { Pressed: true, Index: >= 1 };

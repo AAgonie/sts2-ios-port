@@ -377,12 +377,13 @@ uint32_t *load_all_fmod_plugins(void *callbacks, uint32_t *out_count) {
 
 static void *volatile _sts2_keep_fmod_plugins_sym __attribute__((used)) = (void *)&load_all_fmod_plugins;
 
-// Defer bottom/top/side system gestures (Home Indicator & Control Center) so dragging cards
-// requires two swipes to exit the game, matching native iOS games.
+// Defer bottom Home Indicator gesture so dragging cards requires two swipes to exit the game.
+// Using UIRectEdgeBottom specifically (rather than UIRectEdgeAll) avoids conflicting with
+// top-edge Control Center / multitasking gestures on iOS 27 landscape.
 static UIRectEdge sts2_preferredScreenEdgesDeferringSystemGestures(id self, SEL _cmd) {
     (void)self;
     (void)_cmd;
-    return UIRectEdgeAll;
+    return UIRectEdgeBottom;
 }
 
 static BOOL sts2_prefersHomeIndicatorAutoHidden(id self, SEL _cmd) {
