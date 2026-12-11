@@ -1,6 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using Godot;
+using MegaCrit.Sts2.Core.Assets;
 using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Nodes.Combat;
@@ -360,6 +365,76 @@ public static class IosMobileAdapter
 			var b = GetOrRecordBase(combatUi.Hand);
 			combatUi.Hand.OffsetTop = b.Top - insets.Bottom * 0.65f;
 			combatUi.Hand.OffsetBottom = b.Bottom - insets.Bottom * 0.65f;
+		}
+	}
+
+	private static readonly object _diagLock = new object();
+	private static bool _diagInstalled;
+
+	[DllImport("__Internal", EntryPoint = "sts2_get_phys_footprint_mb")]
+	private static extern double NativeGetPhysFootprintMb();
+
+	public static double GetPhysFootprintMb()
+	{
+		if (!IsIosRuntime)
+		{
+			return -1.0;
+		}
+		try
+		{
+			return NativeGetPhysFootprintMb();
+		}
+		catch
+		{
+			return -1.0;
+		}
+	}
+
+	public static void InstallDiagnostics()
+	{
+		if (_diagInstalled || !IsIosRuntime)
+		{
+			return;
+		}
+		_diagInstalled = true;
+		AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+		{
+			LogDiag($"UNHANDLED_EXCEPTION(terminating={e.IsTerminating}): {e.ExceptionObject}");
+		};
+		TaskScheduler.UnobservedTaskException += (_, e) =>
+		{
+			LogDiag($"UNOBSERVED_TASK_EXCEPTION: {e.Exception}");
+		};
+		LogDiag("DiagnosticsInstalled");
+	}
+
+	public static void LogDiag(string stage)
+	{
+		if (!IsIosRuntime)
+		{
+			return;
+		}
+		try
+		{
+			double physMb = GetPhysFootprintMb();
+			double staticMb = OS.GetStaticMemoryUsage() / (1024.0 * 1024.0);
+			double vramMb = RenderingServer.GetRenderingInfo(RenderingServer.RenderingInfo.VideoMemUsed) / (1024.0 * 1024.0);
+			double gcMb = GC.GetTotalMemory(forceFullCollection: false) / (1024.0 * 1024.0);
+			int cacheCount = PreloadManager.Cache.GetCacheKeys().Count();
+			string line = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] {stage} | phys={physMb:F1}MB static={staticMb:F1}MB vram={vramMb:F1}MB gc={gcMb:F1}MB cache={cacheCount}";
+			Log.Info("[IosDiag] " + line);
+			string path = ProjectSettings.GlobalizePath("user://ios_debug.log");
+			lock (_diagLock)
+			{
+				if (File.Exists(path) && new FileInfo(path).Length > 512 * 1024)
+				{
+					File.WriteAllText(path, string.Empty);
+				}
+				File.AppendAllText(path, line + "\n");
+			}
+		}
+		catch
+		{
 		}
 	}
 

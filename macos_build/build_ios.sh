@@ -364,6 +364,7 @@ patch = r'''
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#include <mach/mach.h>
 #include <stdint.h>
 
 extern "C" __attribute__((visibility("default"), used))
@@ -375,7 +376,18 @@ uint32_t *load_all_fmod_plugins(void *callbacks, uint32_t *out_count) {
     return nullptr;
 }
 
+extern "C" __attribute__((visibility("default"), used))
+double sts2_get_phys_footprint_mb(void) {
+    task_vm_info_data_t vm_info;
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm_info, &count) == KERN_SUCCESS) {
+        return (double)vm_info.phys_footprint / (1024.0 * 1024.0);
+    }
+    return -1.0;
+}
+
 static void *volatile _sts2_keep_fmod_plugins_sym __attribute__((used)) = (void *)&load_all_fmod_plugins;
+static void *volatile _sts2_keep_phys_footprint_sym __attribute__((used)) = (void *)&sts2_get_phys_footprint_mb;
 
 // Defer bottom Home Indicator gesture so dragging cards requires two swipes to exit the game.
 // Using UIRectEdgeBottom specifically (rather than UIRectEdgeAll) avoids conflicting with
@@ -390,6 +402,12 @@ static BOOL sts2_prefersHomeIndicatorAutoHidden(id self, SEL _cmd) {
     (void)self;
     (void)_cmd;
     return NO;
+}
+
+static UIViewController *sts2_childViewControllerForScreenEdgesDeferringSystemGestures(id self, SEL _cmd) {
+    (void)self;
+    (void)_cmd;
+    return nil;
 }
 
 static void (*sts2_orig_viewDidAppear)(id self, SEL _cmd, BOOL animated) = nullptr;
@@ -420,6 +438,11 @@ static void sts2_patch_vc_class(Class cls) {
     Method homeMethod = class_getInstanceMethod(cls, homeSel);
     const char *homeTypes = homeMethod ? method_getTypeEncoding(homeMethod) : "B@:";
     class_replaceMethod(cls, homeSel, (IMP)sts2_prefersHomeIndicatorAutoHidden, homeTypes);
+
+    SEL childEdgeSel = @selector(childViewControllerForScreenEdgesDeferringSystemGestures);
+    Method childEdgeMethod = class_getInstanceMethod(cls, childEdgeSel);
+    const char *childEdgeTypes = childEdgeMethod ? method_getTypeEncoding(childEdgeMethod) : "@@:";
+    class_replaceMethod(cls, childEdgeSel, (IMP)sts2_childViewControllerForScreenEdgesDeferringSystemGestures, childEdgeTypes);
 
     SEL appearSel = @selector(viewDidAppear:);
     Method appearMethod = class_getInstanceMethod(cls, appearSel);
@@ -613,8 +636,9 @@ if src_size < 1_900_000_000:
     print(f"[OK] {main_pck} is {src_size/1024/1024:.1f} MB (< 1.9 GB), no split needed.")
     sys.exit(0)
 
+# Keep banks/ in main SlayTheSpire2.pck so FMOD banks are always available from boot millisecond 0
+# (even before autoload scripts run). Mod raw files + largest .ctex textures go into SlayTheSpire2_extra.pck.
 EXTRA_PREFIXES = (
-    "banks/",
     "claude_fool/",
     "claude_fool_text/",
     "p3makoto/",
