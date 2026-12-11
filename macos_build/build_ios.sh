@@ -391,6 +391,21 @@ static BOOL sts2_prefersHomeIndicatorAutoHidden(id self, SEL _cmd) {
     return NO;
 }
 
+static void (*sts2_orig_viewDidAppear)(id self, SEL _cmd, BOOL animated) = nullptr;
+
+static void sts2_viewDidAppear(id self, SEL _cmd, BOOL animated) {
+    if (sts2_orig_viewDidAppear) {
+        sts2_orig_viewDidAppear(self, _cmd, animated);
+    }
+    UIViewController *vc = (UIViewController *)self;
+    if ([vc respondsToSelector:@selector(setNeedsUpdateOfScreenEdgesDeferringSystemGestures)]) {
+        [vc setNeedsUpdateOfScreenEdgesDeferringSystemGestures];
+    }
+    if ([vc respondsToSelector:@selector(setNeedsUpdateOfHomeIndicatorAutoHidden)]) {
+        [vc setNeedsUpdateOfHomeIndicatorAutoHidden];
+    }
+}
+
 static void sts2_patch_vc_class(Class cls) {
     if (!cls) {
         return;
@@ -404,6 +419,13 @@ static void sts2_patch_vc_class(Class cls) {
     Method homeMethod = class_getInstanceMethod(cls, homeSel);
     const char *homeTypes = homeMethod ? method_getTypeEncoding(homeMethod) : "B@:";
     class_replaceMethod(cls, homeSel, (IMP)sts2_prefersHomeIndicatorAutoHidden, homeTypes);
+
+    SEL appearSel = @selector(viewDidAppear:);
+    Method appearMethod = class_getInstanceMethod(cls, appearSel);
+    if (appearMethod && !sts2_orig_viewDidAppear) {
+        sts2_orig_viewDidAppear = (void (*)(id, SEL, BOOL))method_getImplementation(appearMethod);
+        class_replaceMethod(cls, appearSel, (IMP)sts2_viewDidAppear, method_getTypeEncoding(appearMethod));
+    }
 }
 
 static void sts2_apply_edge_deferral(UIViewController *vc) {
@@ -575,9 +597,144 @@ if [[ "$BUILD_IPA" -eq 1 ]]; then
     rm -rf "$PAYLOAD_DIR"
     mkdir -p "$PAYLOAD_DIR"
     cp -R "$APP_PATH" "$PAYLOAD_DIR/"
+    find "$PAYLOAD_DIR" -name ".DS_Store" -delete
+
+    # Split SlayTheSpire2.pck (> 2 GiB) into two < 1.5 GiB packs so SideStore's on-device
+    # CreateIpaOperation does not fail with NSCocoaErrorDomain 512 / EINVAL on single >2 GiB files.
+    if [[ -f "$PAYLOAD_DIR/SlayTheSpire2.app/SlayTheSpire2.pck" ]]; then
+        echo "[INFO] Splitting SlayTheSpire2.pck into two < 1.5 GiB packs for SideStore compatibility..."
+        python3 - "$PAYLOAD_DIR/SlayTheSpire2.app/SlayTheSpire2.pck" "$PAYLOAD_DIR/SlayTheSpire2.app/SlayTheSpire2_extra.pck" <<'PYEOF'
+import os, struct, sys
+
+main_pck, extra_pck = sys.argv[1], sys.argv[2]
+src_size = os.path.getsize(main_pck)
+if src_size < 1_900_000_000:
+    print(f"[OK] {main_pck} is {src_size/1024/1024:.1f} MB (< 1.9 GB), no split needed.")
+    sys.exit(0)
+
+EXTRA_PREFIXES = (
+    "banks/",
+    "claude_fool/",
+    "claude_fool_text/",
+    "p3makoto/",
+    "p4yu/",
+    "p5joker/",
+    "p3cardart/",
+    "p5cardart/",
+)
+
+with open(main_pck, "rb") as f:
+    hdr = f.read(128)
+    if hdr[:4] != b"GDPC":
+        raise RuntimeError(f"Invalid PCK magic: {hdr[:4]!r}")
+    ver, maj, min_, pat, flags = struct.unpack_from("<5I", hdr, 4)
+    if ver != 3 or (flags & 2) == 0 or (flags & 1) != 0:
+        raise RuntimeError(f"Unsupported PCK format: ver={ver} flags={flags}")
+    file_base, dir_base = struct.unpack_from("<QQ", hdr, 24)
+    f.seek(dir_base)
+    cnt = struct.unpack("<I", f.read(4))[0]
+    entries = []
+    for _ in range(cnt):
+        plen = struct.unpack("<I", f.read(4))[0]
+        path = f.read(plen).rstrip(b"\x00").decode("utf-8")
+        foff, fsize = struct.unpack("<QQ", f.read(16))
+        md5 = f.read(16)
+        fflags = struct.unpack("<I", f.read(4))[0]
+        entries.append((path, foff, fsize, md5, fflags))
+
+    main_list, extra_list = [], []
+    extra_bytes = 0
+    ctex_candidates = []
+    for item in entries:
+        path, foff, fsize, md5, fflags = item
+        if path.startswith(EXTRA_PREFIXES):
+            extra_list.append(item)
+            extra_bytes += fsize
+        elif path.startswith(".godot/imported/") and path.endswith(".ctex") and "icon_1024" not in path:
+            ctex_candidates.append(item)
+        else:
+            main_list.append(item)
+
+    # Move largest non-boot .ctex files to extra_pck until both packs are balanced (~1.35 GB each)
+    target_extra = sum(x[2] for x in entries) // 2
+    ctex_candidates.sort(key=lambda x: -x[2])
+    for item in ctex_candidates:
+        if extra_bytes < target_extra:
+            extra_list.append(item)
+            extra_bytes += item[2]
+        else:
+            main_list.append(item)
+
+    def write_pck(out_path, items):
+        items_sorted = sorted(items, key=lambda x: x[0].encode("utf-8"))
+        with open(out_path, "wb") as out:
+            out.write(struct.pack("<4s5IQQ", b"GDPC", ver, maj, min_, pat, flags, 112, 0))
+            out.write(b"\x00" * (112 - out.tell()))
+            new_entries = []
+            for path, foff, fsize, md5, fflags in items_sorted:
+                cur = out.tell()
+                pad = (16 - ((cur - 112) % 16)) % 16
+                if pad:
+                    out.write(b"\x00" * pad)
+                new_off = out.tell() - 112
+                f.seek(file_base + foff)
+                remaining = fsize
+                while remaining > 0:
+                    chunk = f.read(min(remaining, 4 * 1024 * 1024))
+                    if not chunk:
+                        raise RuntimeError(f"Unexpected EOF reading {path}")
+                    out.write(chunk)
+                    remaining -= len(chunk)
+                new_entries.append((path, new_off, fsize, md5, fflags))
+            new_dir_base = out.tell()
+            out.write(struct.pack("<I", len(new_entries)))
+            for path, new_off, fsize, md5, fflags in new_entries:
+                pb = path.encode("utf-8")
+                plen = (len(pb) + 3) & ~3
+                if plen == 0:
+                    plen = 4
+                out.write(struct.pack("<I", plen))
+                out.write(pb + b"\x00" * (plen - len(pb)))
+                out.write(struct.pack("<QQ", new_off, fsize))
+                out.write(md5)
+                out.write(struct.pack("<I", fflags))
+            out.seek(32)
+            out.write(struct.pack("<Q", new_dir_base))
+
+    tmp_main = main_pck + ".split_tmp"
+    write_pck(tmp_main, main_list)
+    write_pck(extra_pck, extra_list)
+
+os.replace(tmp_main, main_pck)
+print(f"[OK] Split PCK: main={os.path.getsize(main_pck)/1024/1024:.1f} MB ({len(main_list)} files), extra={os.path.getsize(extra_pck)/1024/1024:.1f} MB ({len(extra_list)} files)")
+PYEOF
+    fi
+
+    chmod +x "$PAYLOAD_DIR/SlayTheSpire2.app/SlayTheSpire2"
+    chmod +x "$PAYLOAD_DIR/SlayTheSpire2.app/Frameworks/"*.framework/* 2>/dev/null || true
     IPA_PATH="$BUILD_DIR/SlayTheSpire2_iPhone17.ipa"
     rm -f "$IPA_PATH"
-    (cd "$BUILD_DIR" && zip -qry "$IPA_PATH" Payload)
+    (
+        cd "$BUILD_DIR"
+        zip -q -X "$IPA_PATH" \
+            "Payload/" \
+            "Payload/SlayTheSpire2.app/" \
+            "Payload/SlayTheSpire2.app/Info.plist" \
+            "Payload/SlayTheSpire2.app/PkgInfo" \
+            "Payload/SlayTheSpire2.app/PrivacyInfo.xcprivacy" \
+            "Payload/SlayTheSpire2.app/SlayTheSpire2"
+        zip -q -X -r "$IPA_PATH" "Payload/SlayTheSpire2.app" \
+            -x "Payload/SlayTheSpire2.app/Info.plist" \
+               "Payload/SlayTheSpire2.app/PkgInfo" \
+               "Payload/SlayTheSpire2.app/PrivacyInfo.xcprivacy" \
+               "Payload/SlayTheSpire2.app/SlayTheSpire2" \
+               "Payload/SlayTheSpire2.app/SlayTheSpire2.pck" \
+               "Payload/SlayTheSpire2.app/SlayTheSpire2_extra.pck"
+        zip -q -X -1 "$IPA_PATH" "Payload/SlayTheSpire2.app/SlayTheSpire2.pck"
+        if [[ -f "Payload/SlayTheSpire2.app/SlayTheSpire2_extra.pck" ]]; then
+            zip -q -X -1 "$IPA_PATH" "Payload/SlayTheSpire2.app/SlayTheSpire2_extra.pck"
+        fi
+    )
     rm -rf "$PAYLOAD_DIR"
     echo "============================================================"
     echo "[SUCCESS] IPA built: $IPA_PATH"

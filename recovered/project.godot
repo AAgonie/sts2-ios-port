@@ -30,6 +30,7 @@ config/windows_native_icon="res://images/icon.ico"
 
 [autoload]
 
+PckLoader="*res://extra_pck_loader.gd"
 FmodManager="*res://addons/fmod/FmodManager.gd"
 
 [debug]
@@ -47,6 +48,7 @@ window/stretch/aspect="expand"
 window/handheld/orientation=4
 window/ios/hide_status_bar=true
 window/ios/hide_home_indicator=false
+window/ios/suppress_ui_gesture=true
 mouse_cursor/custom_image="res://images/packed/common_ui/cursor_default.png"
 mouse_cursor/custom_image_hotspot=Vector2(14, 5)
 
