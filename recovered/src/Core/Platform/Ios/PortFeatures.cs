@@ -95,8 +95,9 @@ public static class PortFeatures
 			RunState runState = RunState.FromSerializable(serializableRun);
 			await RunManager.Instance.SetUpSavedSingleplayer(runState, serializableRun);
 			Log.Info($"[PortFeatures/QuickSL] Reloading {runState.GameMode} run with character: {serializableRun.Players[0].CharacterId}");
-			SfxCmd.Play(runState.Players[0].Character.CharacterTransitionSfx);
-			await NGame.Instance.Transition.FadeOut(0.25f, runState.Players[0].Character.CharacterSelectTransitionPath);
+			// Use fast neutral fade instead of CharacterSelectTransitionPath so character mods (e.g. P4Yu Embark)
+			// do not play a 2s embark cutscene during QuickSL.
+			await NGame.Instance.Transition.FadeOut(0.18f, "res://materials/transitions/fade_transition_mat.tres");
 			NGame.Instance.ReactionContainer.InitializeNetworking(new NetSingleplayerGameService());
 			await NGame.Instance.LoadRun(runState, serializableRun.PreFinishedRoom);
 			await NGame.Instance.Transition.FadeIn(0.35f);
@@ -105,6 +106,7 @@ public static class PortFeatures
 		catch (Exception ex)
 		{
 			Log.Error($"[PortFeatures/QuickSL] Failed to reload run: {ex}");
+			IosMobileAdapter.LogDiag($"QuickSL:ERROR {ex.GetType().Name}: {ex.Message}\n{ex.StackTrace}");
 			RunManager.Instance.CleanUp();
 			await NGame.Instance.ReturnToMainMenu();
 		}

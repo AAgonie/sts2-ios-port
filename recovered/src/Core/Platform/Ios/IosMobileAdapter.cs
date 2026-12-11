@@ -40,7 +40,11 @@ public static class IosMobileAdapter
 		}
 	}
 
-	public static bool IsIosRuntime => OS.HasFeature("ios");
+	public static bool IsStrictlyIos => OS.HasFeature("ios");
+
+	public static bool IsAndroidRuntime => OS.HasFeature("android");
+
+	public static bool IsIosRuntime => IsStrictlyIos || IsAndroidRuntime;
 
 	public static bool IsMobileTouch => IsIosRuntime || OS.HasFeature("mobile") || DisplayServer.IsTouchscreenAvailable() || SimulateIphone17;
 
@@ -109,13 +113,23 @@ public static class IosMobileAdapter
 		float top = MathF.Max(0f, safeArea.Position.Y * sy);
 		float right = MathF.Max(0f, (screenSize.X - (safeArea.Position.X + safeArea.Size.X)) * sx);
 		float bottom = MathF.Max(0f, (screenSize.Y - (safeArea.Position.Y + safeArea.Size.Y)) * sy);
-		if (IsIosRuntime)
+		if (IsStrictlyIos)
 		{
 			// iPhone 17 rounded corners (~55pt squircle) & top-right Control Center gesture zone need explicit corner floor
 			left = MathF.Max(left, 118f);
 			right = MathF.Max(right, 128f);
 			top = MathF.Max(top, 16f);
 			bottom = MathF.Max(bottom, 54f);
+		}
+		else if (IsAndroidRuntime)
+		{
+			// Android flagship landscape (e.g. OnePlus 15 ~19.5:9 OLED + punch-hole + bottom gesture bar):
+			// DisplayServer.GetDisplaySafeArea() provides the exact punch-hole side inset;
+			// keep gentle corner/gesture-bar floors so HUD never clips rounded corners or the home pill.
+			left = MathF.Max(left, 48f);
+			right = MathF.Max(right, 48f);
+			top = MathF.Max(top, 12f);
+			bottom = MathF.Max(bottom, 32f);
 		}
 		return new SafeInsets(left, top, right, bottom);
 	}
@@ -370,11 +384,13 @@ public static class IosMobileAdapter
 
 	private static readonly object _diagLock = new object();
 	private static bool _diagInstalled;
+	private static IntPtr _physFootprintFn;
+	private static bool _physFootprintResolved;
 
-	[DllImport("__Internal", EntryPoint = "sts2_get_phys_footprint_mb")]
-	private static extern double NativeGetPhysFootprintMb();
+	[DllImport("/usr/lib/libSystem.B.dylib", EntryPoint = "dlsym")]
+	private static extern IntPtr NativeDlsym(IntPtr handle, string symbol);
 
-	public static double GetPhysFootprintMb()
+	public static unsafe double GetPhysFootprintMb()
 	{
 		if (!IsIosRuntime)
 		{
@@ -382,7 +398,17 @@ public static class IosMobileAdapter
 		}
 		try
 		{
-			return NativeGetPhysFootprintMb();
+			if (!_physFootprintResolved)
+			{
+				_physFootprintResolved = true;
+				// RTLD_DEFAULT on Darwin/iOS is (void*)-2
+				_physFootprintFn = NativeDlsym(new IntPtr(-2), "sts2_get_phys_footprint_mb");
+			}
+			if (_physFootprintFn != IntPtr.Zero)
+			{
+				return ((delegate* unmanaged[Cdecl]<double>)_physFootprintFn)();
+			}
+			return -1.0;
 		}
 		catch
 		{

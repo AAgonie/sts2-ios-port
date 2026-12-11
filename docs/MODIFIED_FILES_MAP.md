@@ -41,7 +41,8 @@
 - `src/Core/Saves/Migrations/SerializableRuns/0013_SerializableRunV13ToV14.cs` — 同上
 
 ### 3. 阶段 3：iPhone 17 安全区、宽屏与触控接入（10 个文件）
-- `src/Core/Nodes/NGame.cs` — 离线跳过 Steam、iOS/模拟 iPhone 17 强制 `AspectRatioSetting.Auto` + `Expand`（`1680x1080`）、挂载 `IosTouchInputOverlay`、跳过桌面窗口/VSync 调用、开启编辑器 AutoSlay 支持；iOS 切场景（`ReturnToMainMenu` / `GoToTimeline` / `LoadRun` / `StartRun`）先 `RootSceneContainer.ClearCurrentScene()` 卸载旧场景、等待帧回收并调用 `PreloadManager.UnloadNonCommonAssetsForIos()` + `IosMobileAdapter.TrimMemoryOnIos()`，接入 `IosMobileAdapter.InstallDiagnostics()` / `LogDiag()` 写入 `user://ios_debug.log`
+- `src/Core/Nodes/NGame.cs` — 离线跳过 Steam、iOS/模拟 iPhone 17 强制 `AspectRatioSetting.Auto` + `Expand`（`1680x1080`）、挂载 `IosTouchInputOverlay`、跳过桌面窗口/VSync 调用、开启编辑器 AutoSlay 支持；iOS 返回主菜单（`ReturnToMainMenu` / `GoToTimeline`）先执行 `RunManager.Instance.CleanUp()`（确保 `NMapScreen` 等完成事件解绑）再 `RootSceneContainer.ClearCurrentScene()` 卸载旧场景并调用 `PreloadManager.UnloadNonCommonAssetsForIos()` + `IosMobileAdapter.TrimMemoryOnIos()`，接入 `IosMobileAdapter.InstallDiagnostics()` / `LogDiag()` 写入 `user://ios_debug.log`
+- `src/Core/Nodes/Screens/Map/NMapScreen.cs` & `src/Core/Helpers/TaskHelper.cs` — `NMapScreen.OnMapChanged()` 增加已释放节点保护并自动解绑 `MapChanged`；`TaskHelper.LogTaskExceptions` 同步将后台任务异常写入 `user://ios_debug.log`
 - `src/Core/Nodes/NSceneContainer.cs` — 新增 `ClearCurrentScene()` 支持切场景前立即分离并释放当前场景树
 - `src/Core/Assets/PreloadManager.cs` & `src/Core/Assets/AssetLoadingSession.cs` — iOS 下 `LoadCommonAndMainMenuAssets()` 仅预加载 `CommonAssets + MainMenuEssentials`（避免同时常驻全部 27 个子界面和 6 角色选人背景触发 Jetsam OOM，其余子界面按需懒加载），新增 `UnloadNonCommonAssetsForIos()` 立即回收旧局缓存，并将 iOS 异步加载并发批大小由 `128` 限流至 `8`
 - `src/Core/Saves/Managers/SettingsSaveManager.cs` — iOS 默认显示配置适配
