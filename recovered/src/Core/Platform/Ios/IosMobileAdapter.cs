@@ -377,8 +377,8 @@ public static class IosMobileAdapter
 		if (combatUi.Hand != null && GodotObject.IsInstanceValid(combatUi.Hand))
 		{
 			var b = GetOrRecordBase(combatUi.Hand);
-			combatUi.Hand.OffsetTop = b.Top - insets.Bottom * 0.65f;
-			combatUi.Hand.OffsetBottom = b.Bottom - insets.Bottom * 0.65f;
+			combatUi.Hand.OffsetTop = b.Top - insets.Bottom * 1.10f;
+			combatUi.Hand.OffsetBottom = b.Bottom - insets.Bottom * 1.10f;
 		}
 	}
 
@@ -386,9 +386,41 @@ public static class IosMobileAdapter
 	private static bool _diagInstalled;
 	private static IntPtr _physFootprintFn;
 	private static bool _physFootprintResolved;
+	private static IntPtr _edgeQueryCountFn;
+	private static IntPtr _activeDeferredEdgesFn;
+	private static bool _edgeDiagResolved;
 
 	[DllImport("/usr/lib/libSystem.B.dylib", EntryPoint = "dlsym")]
 	private static extern IntPtr NativeDlsym(IntPtr handle, string symbol);
+
+	public static unsafe (int Edges, int QueryCount) GetEdgeDeferralDiag()
+	{
+		if (!IsStrictlyIos)
+		{
+			return (-1, -1);
+		}
+		try
+		{
+			if (!_edgeDiagResolved)
+			{
+				_edgeDiagResolved = true;
+				IntPtr rtldDefault = new IntPtr(-2);
+				_activeDeferredEdgesFn = NativeDlsym(rtldDefault, "sts2_get_active_deferred_edges");
+				_edgeQueryCountFn = NativeDlsym(rtldDefault, "sts2_get_edge_query_count");
+			}
+			int edges = _activeDeferredEdgesFn != IntPtr.Zero
+				? ((delegate* unmanaged[Cdecl]<int>)_activeDeferredEdgesFn)()
+				: -1;
+			int queries = _edgeQueryCountFn != IntPtr.Zero
+				? ((delegate* unmanaged[Cdecl]<int>)_edgeQueryCountFn)()
+				: -1;
+			return (edges, queries);
+		}
+		catch
+		{
+			return (-1, -1);
+		}
+	}
 
 	public static unsafe double GetPhysFootprintMb()
 	{
@@ -447,7 +479,15 @@ public static class IosMobileAdapter
 			double vramMb = RenderingServer.GetRenderingInfo(RenderingServer.RenderingInfo.VideoMemUsed) / (1024.0 * 1024.0);
 			double gcMb = GC.GetTotalMemory(forceFullCollection: false) / (1024.0 * 1024.0);
 			int cacheCount = PreloadManager.Cache.GetCacheKeys().Count();
-			string line = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] {stage} | phys={physMb:F1}MB static={staticMb:F1}MB vram={vramMb:F1}MB gc={gcMb:F1}MB cache={cacheCount}";
+			string edgeSuffix = string.Empty;
+			if (IsStrictlyIos)
+			{
+				var (edges, queries) = GetEdgeDeferralDiag();
+				edgeSuffix = edges >= 0
+					? $" edges=0x{edges:x}(q={queries})"
+					: $" edges=-1(q={queries})";
+			}
+			string line = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] {stage} | phys={physMb:F1}MB static={staticMb:F1}MB vram={vramMb:F1}MB gc={gcMb:F1}MB cache={cacheCount}{edgeSuffix}";
 			Log.Info("[IosDiag] " + line);
 			string path = ProjectSettings.GlobalizePath("user://ios_debug.log");
 			lock (_diagLock)
@@ -512,7 +552,9 @@ public partial class IosTouchInputOverlay : Node
 {
 	private const double _longPressSeconds = 0.32;
 	private const float _dragCancelPx = 22f;
+	private const double _maxIosParticlePreprocessSeconds = 1.5;
 
+	private SceneTree? _tree;
 	private bool _primaryDown;
 	private double _pressDuration;
 	private Vector2 _pressStartPos;
@@ -523,7 +565,39 @@ public partial class IosTouchInputOverlay : Node
 	public override void _Ready()
 	{
 		ProcessMode = ProcessModeEnum.Always;
+		if (IosMobileAdapter.IsIosRuntime)
+		{
+			_tree = GetTree();
+			if (_tree != null)
+			{
+				_tree.NodeAdded += OnNodeAddedOnIos;
+			}
+		}
 		Log.Info($"[IosTouchInputOverlay] Active (IsIos={IosMobileAdapter.IsIosRuntime}, SimulateIphone17={IosMobileAdapter.SimulateIphone17})");
+	}
+
+	public override void _ExitTree()
+	{
+		if (_tree != null)
+		{
+			_tree.NodeAdded -= OnNodeAddedOnIos;
+			_tree = null;
+		}
+	}
+
+	private static void OnNodeAddedOnIos(Node node)
+	{
+		// Godot 4.5 Metal enqueues preprocess/step compute dispatches into a single MTLCommandBuffer
+		// on frame 1. Large preprocess values (100s-600s in main_menu_bg, Act 3 Glory, Neow, bosses)
+		// allocate 1.3-2.6 GB of transient Metal command buffer RAM -> instant iOS Jetsam SIGKILL.
+		if (node is GpuParticles2D gp2d && gp2d.Preprocess > _maxIosParticlePreprocessSeconds)
+		{
+			gp2d.Preprocess = _maxIosParticlePreprocessSeconds;
+		}
+		else if (node is GpuParticles3D gp3d && gp3d.Preprocess > _maxIosParticlePreprocessSeconds)
+		{
+			gp3d.Preprocess = _maxIosParticlePreprocessSeconds;
+		}
 	}
 
 	public override void _Process(double delta)

@@ -8,7 +8,7 @@
 
 | 路径 | 职责 |
 | --- | --- |
-| `recovered/src/Core/Platform/Ios/IosMobileAdapter.cs` | iPhone 17 19.5:9 安全区计算（`DisplayServer.GetDisplaySafeArea()` + `--simulate-iphone17`）、顶部栏/遗物栏/战斗 UI/左下角「查看升级」/图鉴侧栏避让灵动岛安全区偏移、iOS Retina 禁用 MSAA/Debanding、全局触控辅助节点 `IosTouchInputOverlay`（0.32s 长按锁定 HoverTip + 轻触清除粘滞提示 + 双指取消检测） |
+| `recovered/src/Core/Platform/Ios/IosMobileAdapter.cs` | iPhone 17 19.5:9 安全区计算（`DisplayServer.GetDisplaySafeArea()` + `--simulate-iphone17`）、顶部栏/遗物栏/战斗 UI（手牌底部抬升至 `insets.Bottom * 1.10f` 避开 Home Indicator 触发区）/左下角「查看升级」/图鉴侧栏避让灵动岛安全区偏移、iOS Retina 禁用 MSAA/Debanding、全局触控辅助节点 `IosTouchInputOverlay`（0.32s 长按锁定 HoverTip + 轻触清除粘滞提示 + 双指取消检测，以及通过 `SceneTree.NodeAdded` 全局将 iOS 端 `GpuParticles2D`/`GpuParticles3D` `Preprocess` 钳制在 `<= 1.5s` 防止 Metal 首帧巨量粒子预演撑爆 `+1.3 GB` 内存导致 Jetsam 闪退）、真实 `phys_footprint` 内存与 Home 指示条边缘延迟遥测（`edges=...(q=...)`）采集并写入 `user://ios_debug.log` |
 | `recovered/src/Core/Platform/Ios/PortFeatures.cs` | 自重写内置 `EnsureUnlockAll()`（替代 Mod 13）与 `ExecuteQuickSlAsync()`（替代 Mod 11；iOS 直接释放旧 `NRun` 并清理瞬态缓存后重载存档，不经过 `NMainMenu` 避免 `+1.3 GB` 往返内存尖峰） |
 | `recovered/src/Core/Platform/Ios/BuiltInModBootstrap.cs` | 6 个静态编织 Mod 的统一初始化入口（支持 `--no-builtin-mods`）、自动灌入 `default_settings.json`、`PortCharSelectBg.InstantiateBackground`（静态替代 6 处选人背景 Transpiler） |
 | `recovered/src/Core/Modding/HarmonyCompat.cs` | 零 Emit / 100% NativeAOT 的 `HarmonyLib` 兼容垫片，基于 .NET 9 `[UnsafeAccessor]` 实现全部 9 组 `FieldRefAccess<T, F>` + `Traverse` + `AccessTools` |
@@ -87,3 +87,12 @@
   - `P5Joker/DamagePatch.cs`：`TargetMethods()` 返回 `Array.Empty<MethodBase>()`（消除最后一条 `IL3050`）
   - `P4Yu/P4SettingsPanelPatch.cs`：`__instance.Content != null` 空保护
   - 若干 ILSpy 反编译语法修复（`P3Makoto/{WeaponFx,SettingsSkin,Prof,AllOutPatch}.cs`、`P5Joker/{Warmup,Batch5Fx,BulletTimePlay,BurningPactPlay}.cs`）
+
+---
+
+## 四、Mac 构建脚本与原生桥接（`macos_build/build_ios.sh`）
+
+- `macos_build/build_ios.sh` — 负责 iOS NativeAOT 编译、`SlayTheSpire2.pck` 拆分（`< 1.5 GiB` 兼容 SideStore）与 `dummy.cpp` / `Info.plist` 注入：
+  - `GDTViewController` 与 `GodotSceneDelegate`：恢复 `UIRectEdgeAll`（`0xf`）全边缘两次滑动防误触并禁用 `prefersHomeIndicatorAutoHidden`，挂载 `viewDidAppear:`、`viewWillTransitionToSize:withTransitionCoordinator:` 与 `godotViewFinishedSetup:` 钩子，并在连接、回到前台与 `+0.5s`/`+2.0s` 延迟轮询全窗口 VC 层级刷新边缘延迟；
+  - 导出 C 诊断符号：`sts2_get_phys_footprint_mb`、`sts2_get_edge_query_count` 与 `sts2_get_active_deferred_edges`；
+  - 使用 Python `plistlib` 去重并写入 `SlayTheSpire2-Info.plist`：`UIApplicationSceneManifest`、`GCSupportsGameMode`、`LSSupportsGameMode`、`LSApplicationCategoryType`、`CADisableMinimumFrameDurationOnPhone`、`UIRequiresFullScreen`、`UIStatusBarHidden`。

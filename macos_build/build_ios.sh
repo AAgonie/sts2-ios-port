@@ -389,13 +389,21 @@ double sts2_get_phys_footprint_mb(void) {
 static void *volatile _sts2_keep_fmod_plugins_sym __attribute__((used)) = (void *)&load_all_fmod_plugins;
 static void *volatile _sts2_keep_phys_footprint_sym __attribute__((used)) = (void *)&sts2_get_phys_footprint_mb;
 
-// Defer bottom Home Indicator gesture so dragging cards requires two swipes to exit the game.
-// Using UIRectEdgeBottom specifically (rather than UIRectEdgeAll) avoids conflicting with
-// top-edge Control Center / multitasking gestures on iOS 27 landscape.
+static volatile int32_t g_sts2_edge_query_count = 0;
+static volatile int32_t g_sts2_last_applied_edges = -1;
+
+extern "C" __attribute__((visibility("default"), used))
+int32_t sts2_get_edge_query_count(void) {
+    return __atomic_load_n(&g_sts2_edge_query_count, __ATOMIC_RELAXED);
+}
+
+// Defer all screen edges on iOS 27 landscape so both LandscapeLeft/LandscapeRight Home Indicator
+// orientations match Godot's native suppress_ui_gesture (0xf / UIRectEdgeAll) without physical-edge mismatch.
 static UIRectEdge sts2_preferredScreenEdgesDeferringSystemGestures(id self, SEL _cmd) {
     (void)self;
     (void)_cmd;
-    return UIRectEdgeBottom;
+    __atomic_add_fetch(&g_sts2_edge_query_count, 1, __ATOMIC_RELAXED);
+    return UIRectEdgeAll;
 }
 
 static BOOL sts2_prefersHomeIndicatorAutoHidden(id self, SEL _cmd) {
@@ -410,19 +418,47 @@ static UIViewController *sts2_childViewControllerForScreenEdgesDeferringSystemGe
     return nil;
 }
 
+static UIViewController *sts2_childViewControllerForHomeIndicatorAutoHidden(id self, SEL _cmd) {
+    (void)self;
+    (void)_cmd;
+    return nil;
+}
+
+static void sts2_apply_edge_deferral_all_windows(void);
+static void sts2_schedule_edge_deferral_refresh(void);
+
 static void (*sts2_orig_viewDidAppear)(id self, SEL _cmd, BOOL animated) = nullptr;
+static void (*sts2_orig_viewWillTransition)(id self, SEL _cmd, CGSize size, id<UIViewControllerTransitionCoordinator> coordinator) = nullptr;
+static BOOL (*sts2_orig_godotViewFinishedSetup)(id self, SEL _cmd, id godotView) = nullptr;
 
 static void sts2_viewDidAppear(id self, SEL _cmd, BOOL animated) {
     if (sts2_orig_viewDidAppear) {
         sts2_orig_viewDidAppear(self, _cmd, animated);
     }
-    UIViewController *vc = (UIViewController *)self;
-    if ([vc respondsToSelector:@selector(setNeedsUpdateOfScreenEdgesDeferringSystemGestures)]) {
-        [vc setNeedsUpdateOfScreenEdgesDeferringSystemGestures];
+    sts2_apply_edge_deferral_all_windows();
+}
+
+static void sts2_viewWillTransitionToSize(id self, SEL _cmd, CGSize size, id<UIViewControllerTransitionCoordinator> coordinator) {
+    if (sts2_orig_viewWillTransition) {
+        sts2_orig_viewWillTransition(self, _cmd, size, coordinator);
     }
-    if ([vc respondsToSelector:@selector(setNeedsUpdateOfHomeIndicatorAutoHidden)]) {
-        [vc setNeedsUpdateOfHomeIndicatorAutoHidden];
+    if (coordinator) {
+        [coordinator animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> _Nonnull context) {
+            (void)context;
+            sts2_apply_edge_deferral_all_windows();
+        }];
+    } else {
+        sts2_apply_edge_deferral_all_windows();
     }
+}
+
+static BOOL sts2_godotViewFinishedSetup(id self, SEL _cmd, id godotView) {
+    BOOL ok = YES;
+    if (sts2_orig_godotViewFinishedSetup) {
+        ok = sts2_orig_godotViewFinishedSetup(self, _cmd, godotView);
+    }
+    sts2_schedule_edge_deferral_refresh();
+    return ok;
 }
 
 static void sts2_patch_vc_class(Class cls) {
@@ -444,21 +480,152 @@ static void sts2_patch_vc_class(Class cls) {
     const char *childEdgeTypes = childEdgeMethod ? method_getTypeEncoding(childEdgeMethod) : "@@:";
     class_replaceMethod(cls, childEdgeSel, (IMP)sts2_childViewControllerForScreenEdgesDeferringSystemGestures, childEdgeTypes);
 
-    SEL appearSel = @selector(viewDidAppear:);
-    Method appearMethod = class_getInstanceMethod(cls, appearSel);
-    if (appearMethod && !sts2_orig_viewDidAppear) {
-        sts2_orig_viewDidAppear = (void (*)(id, SEL, BOOL))method_getImplementation(appearMethod);
-        class_replaceMethod(cls, appearSel, (IMP)sts2_viewDidAppear, method_getTypeEncoding(appearMethod));
+    SEL childHomeSel = @selector(childViewControllerForHomeIndicatorAutoHidden);
+    Method childHomeMethod = class_getInstanceMethod(cls, childHomeSel);
+    const char *childHomeTypes = childHomeMethod ? method_getTypeEncoding(childHomeMethod) : "@@:";
+    class_replaceMethod(cls, childHomeSel, (IMP)sts2_childViewControllerForHomeIndicatorAutoHidden, childHomeTypes);
+
+    Class gdtCls = NSClassFromString(@"GDTViewController");
+    if (gdtCls && cls == gdtCls) {
+        SEL appearSel = @selector(viewDidAppear:);
+        Method appearMethod = class_getInstanceMethod(cls, appearSel);
+        if (appearMethod && !sts2_orig_viewDidAppear) {
+            IMP origImp = method_getImplementation(appearMethod);
+            if (origImp != (IMP)sts2_viewDidAppear) {
+                sts2_orig_viewDidAppear = (void (*)(id, SEL, BOOL))origImp;
+                class_replaceMethod(cls, appearSel, (IMP)sts2_viewDidAppear, method_getTypeEncoding(appearMethod));
+            }
+        }
+
+        SEL transSel = @selector(viewWillTransitionToSize:withTransitionCoordinator:);
+        Method transMethod = class_getInstanceMethod(cls, transSel);
+        if (transMethod && !sts2_orig_viewWillTransition) {
+            IMP origImp = method_getImplementation(transMethod);
+            if (origImp != (IMP)sts2_viewWillTransitionToSize) {
+                sts2_orig_viewWillTransition = (void (*)(id, SEL, CGSize, id<UIViewControllerTransitionCoordinator>))origImp;
+                class_replaceMethod(cls, transSel, (IMP)sts2_viewWillTransitionToSize, method_getTypeEncoding(transMethod));
+            }
+        }
+
+        SEL setupSel = @selector(godotViewFinishedSetup:);
+        Method setupMethod = class_getInstanceMethod(cls, setupSel);
+        if (setupMethod && !sts2_orig_godotViewFinishedSetup) {
+            IMP origImp = method_getImplementation(setupMethod);
+            if (origImp != (IMP)sts2_godotViewFinishedSetup) {
+                sts2_orig_godotViewFinishedSetup = (BOOL (*)(id, SEL, id))origImp;
+                class_replaceMethod(cls, setupSel, (IMP)sts2_godotViewFinishedSetup, method_getTypeEncoding(setupMethod));
+            }
+        }
     }
 }
 
-static void sts2_apply_edge_deferral(UIViewController *vc) {
-    if (!vc) {
+static void sts2_apply_edge_deferral_recursive(UIViewController *vc, int depth) {
+    if (!vc || depth > 16) {
         return;
     }
     sts2_patch_vc_class([vc class]);
-    [vc setNeedsUpdateOfScreenEdgesDeferringSystemGestures];
-    [vc setNeedsUpdateOfHomeIndicatorAutoHidden];
+    int32_t edges = (int32_t)[vc preferredScreenEdgesDeferringSystemGestures];
+    __atomic_store_n(&g_sts2_last_applied_edges, edges, __ATOMIC_RELAXED);
+    if ([vc respondsToSelector:@selector(setNeedsUpdateOfScreenEdgesDeferringSystemGestures)]) {
+        [vc setNeedsUpdateOfScreenEdgesDeferringSystemGestures];
+    }
+    if ([vc respondsToSelector:@selector(setNeedsUpdateOfHomeIndicatorAutoHidden)]) {
+        [vc setNeedsUpdateOfHomeIndicatorAutoHidden];
+    }
+    if (vc.presentedViewController) {
+        sts2_apply_edge_deferral_recursive(vc.presentedViewController, depth + 1);
+    }
+    for (UIViewController *child in vc.childViewControllers) {
+        sts2_apply_edge_deferral_recursive(child, depth + 1);
+    }
+}
+
+static UIViewController *sts2_find_active_root_vc(void) {
+    UIApplication *app = [UIApplication sharedApplication];
+    if (!app) {
+        return nil;
+    }
+    for (UIScene *scene in app.connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) {
+            continue;
+        }
+        UIWindowScene *ws = (UIWindowScene *)scene;
+        for (UIWindow *w in ws.windows) {
+            if (w.isKeyWindow && w.rootViewController) {
+                return w.rootViewController;
+            }
+        }
+        for (UIWindow *w in ws.windows) {
+            if (w.rootViewController) {
+                return w.rootViewController;
+            }
+        }
+    }
+    id<UIApplicationDelegate> appDelegate = app.delegate;
+    if (appDelegate && [appDelegate respondsToSelector:@selector(window)]) {
+        UIWindow *w = appDelegate.window;
+        if (w && w.rootViewController) {
+            return w.rootViewController;
+        }
+    }
+    return nil;
+}
+
+extern "C" __attribute__((visibility("default"), used))
+int32_t sts2_get_active_deferred_edges(void) {
+    if ([NSThread isMainThread]) {
+        UIViewController *root = sts2_find_active_root_vc();
+        if (root) {
+            int32_t edges = (int32_t)[root preferredScreenEdgesDeferringSystemGestures];
+            __atomic_store_n(&g_sts2_last_applied_edges, edges, __ATOMIC_RELAXED);
+            return edges;
+        }
+    }
+    return __atomic_load_n(&g_sts2_last_applied_edges, __ATOMIC_RELAXED);
+}
+
+static void *volatile _sts2_keep_edge_query_sym __attribute__((used)) = (void *)&sts2_get_edge_query_count;
+static void *volatile _sts2_keep_active_edges_sym __attribute__((used)) = (void *)&sts2_get_active_deferred_edges;
+
+static void sts2_apply_edge_deferral_all_windows(void) {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            sts2_apply_edge_deferral_all_windows();
+        });
+        return;
+    }
+    UIApplication *app = [UIApplication sharedApplication];
+    if (!app) {
+        return;
+    }
+    for (UIScene *scene in app.connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) {
+            continue;
+        }
+        UIWindowScene *ws = (UIWindowScene *)scene;
+        for (UIWindow *w in ws.windows) {
+            if (w.rootViewController) {
+                sts2_apply_edge_deferral_recursive(w.rootViewController, 0);
+            }
+        }
+    }
+    id<UIApplicationDelegate> appDelegate = app.delegate;
+    if (appDelegate && [appDelegate respondsToSelector:@selector(window)]) {
+        UIWindow *w = appDelegate.window;
+        if (w && w.rootViewController) {
+            sts2_apply_edge_deferral_recursive(w.rootViewController, 0);
+        }
+    }
+}
+
+static void sts2_schedule_edge_deferral_refresh(void) {
+    sts2_apply_edge_deferral_all_windows();
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        sts2_apply_edge_deferral_all_windows();
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        sts2_apply_edge_deferral_all_windows();
+    });
 }
 
 __attribute__((constructor))
@@ -509,7 +676,7 @@ static void sts2_patch_godot_vc_gestures(void) {
     existingWindow.frame = windowScene.coordinateSpace.bounds;
     self.window = existingWindow;
     [existingWindow makeKeyAndVisible];
-    sts2_apply_edge_deferral(existingWindow.rootViewController);
+    sts2_schedule_edge_deferral_refresh();
 }
 
 - (void)sceneDidBecomeActive:(UIScene *)scene {
@@ -517,7 +684,7 @@ static void sts2_patch_godot_vc_gestures(void) {
     if (appDelegate && [appDelegate respondsToSelector:@selector(applicationDidBecomeActive:)]) {
         [appDelegate applicationDidBecomeActive:[UIApplication sharedApplication]];
     }
-    sts2_apply_edge_deferral(self.window.rootViewController);
+    sts2_schedule_edge_deferral_refresh();
 }
 
 - (void)sceneWillResignActive:(UIScene *)scene {
@@ -539,6 +706,7 @@ static void sts2_patch_godot_vc_gestures(void) {
     if (appDelegate && [appDelegate respondsToSelector:@selector(applicationWillEnterForeground:)]) {
         [appDelegate applicationWillEnterForeground:[UIApplication sharedApplication]];
     }
+    sts2_schedule_edge_deferral_refresh();
 }
 
 @end
@@ -559,30 +727,27 @@ pbx.write_text(txt, encoding="utf-8")
 ' "$XCODEPROJ/project.pbxproj"
 
 python3 -c '
-import pathlib, sys
+import pathlib, plistlib, sys
 p = pathlib.Path(sys.argv[1])
-txt = p.read_text(encoding="utf-8")
-if "UIApplicationSceneManifest" not in txt:
-    manifest = """\t<key>UIApplicationSceneManifest</key>
-\t<dict>
-\t\t<key>UIApplicationSupportsMultipleScenes</key>
-\t\t<false/>
-\t\t<key>UISceneConfigurations</key>
-\t\t<dict>
-\t\t\t<key>UIWindowSceneSessionRoleApplication</key>
-\t\t\t<array>
-\t\t\t\t<dict>
-\t\t\t\t\t<key>UISceneConfigurationName</key>
-\t\t\t\t\t<string>Default Configuration</string>
-\t\t\t\t\t<key>UISceneDelegateClassName</key>
-\t\t\t\t\t<string>GodotSceneDelegate</string>
-\t\t\t\t</dict>
-\t\t\t</array>
-\t\t</dict>
-\t</dict>
-</dict>"""
-    txt = txt.replace("</dict>\n</plist>", manifest + "\n</plist>", 1)
-    p.write_text(txt, encoding="utf-8")
+data = plistlib.loads(p.read_bytes())
+data["UIApplicationSceneManifest"] = {
+    "UIApplicationSupportsMultipleScenes": False,
+    "UISceneConfigurations": {
+        "UIWindowSceneSessionRoleApplication": [
+            {
+                "UISceneConfigurationName": "Default Configuration",
+                "UISceneDelegateClassName": "GodotSceneDelegate",
+            }
+        ]
+    },
+}
+data["GCSupportsGameMode"] = True
+data["LSSupportsGameMode"] = True
+data["LSApplicationCategoryType"] = "public.app-category.games"
+data["CADisableMinimumFrameDurationOnPhone"] = True
+data["UIRequiresFullScreen"] = True
+data["UIStatusBarHidden"] = True
+p.write_bytes(plistlib.dumps(data, sort_keys=False))
 ' "$BUILD_DIR/SlayTheSpire2/SlayTheSpire2-Info.plist"
 
 # 8. Optional SideStore / unsigned-or-signed IPA packaging
